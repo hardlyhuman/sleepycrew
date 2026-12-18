@@ -30,15 +30,15 @@ def weekly_left(result, now=None):
         raise QuotaUnavailable("No valid, unexpired seven-day Codex quota window")
     return min(windows)
 
-def read_live_weekly(timeout=12):
-    """Read quota without inference. No cached-log fallback; fail if transport fails."""
+def app_server_request(method, params, timeout=12):
+    """Read Codex app-server metadata without inference."""
     deadline = time.monotonic() + timeout
     try:
         proc = subprocess.Popen(["codex", "app-server", "--listen", "stdio://"],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as exc:
-        raise QuotaUnavailable("Cannot launch Codex quota reader") from exc
+        raise QuotaUnavailable("Cannot launch Codex app-server metadata reader") from exc
     selector = selectors.DefaultSelector()
     buf = b""
     try:
@@ -58,7 +58,7 @@ def read_live_weekly(timeout=12):
                         continue
                     if item.get("id")==request_id:
                         if "error" in item or not isinstance(item.get("result"),dict):
-                            raise QuotaUnavailable("Codex app-server quota request failed")
+                            raise QuotaUnavailable("Codex app-server metadata request failed")
                         return item["result"]
                 if not selector.select(max(0,deadline-time.monotonic())):
                     break
@@ -67,20 +67,23 @@ def read_live_weekly(timeout=12):
                     break
                 buf+=chunk
                 if len(buf)>1000000:
-                    raise QuotaUnavailable("Unexpectedly large quota protocol response")
-            raise QuotaUnavailable("Codex quota response unavailable or timed out")
+                    raise QuotaUnavailable("Unexpectedly large Codex protocol response")
+            raise QuotaUnavailable("Codex metadata response unavailable or timed out")
         request({"jsonrpc":"2.0","id":1,"method":"initialize",
                  "params":{"clientInfo":{"name":"sleepycrew","version":"0.1.1"}}},1)
         request({"jsonrpc":"2.0","method":"initialized","params":{}})
-        result=request({"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read","params":{}},2)
-        return weekly_left(result)
+        return request({"jsonrpc":"2.0","id":2,"method":method,"params":params},2)
     except (OSError, ValueError, TypeError) as exc:
-        raise QuotaUnavailable("Codex quota reader failed; no coding allowed") from exc
+        raise QuotaUnavailable("Codex metadata reader failed; no coding allowed") from exc
     finally:
         selector.close()
         _stop(proc)
         for stream in (proc.stdin,proc.stdout):
             stream.close()
+
+def read_live_weekly(timeout=12):
+    """Read quota without inference; fail closed on stale or unavailable data."""
+    return weekly_left(app_server_request("account/rateLimits/read",{},timeout))
 
 def enforce_weekly(left, reserve, buffer):
     if not (0 <= reserve <= 100 and 0 <= buffer <= 100-reserve):

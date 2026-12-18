@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7 — local development; not yet published
+
+- Added authenticated Codex CLI catalog discovery and explicit model/effort setup to avoid guessing desktop model IDs. Model setup changes no quota or review settings.
+
 ## 0.1.6 — local development; not yet published
 
 - Added opt-in, project-scoped direct review via the local FreeLLMAPI Kilo Auto Free route, with a bounded request, strict verdict validation and fail-closed review behavior. Claude is not required in the Codex-led FreeLLMAPI workflow.

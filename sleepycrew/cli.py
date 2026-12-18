@@ -16,7 +16,8 @@ from .process import run_command, ProcessFailure
 from .quota import read_live_weekly, enforce_weekly
 from .gemini_setup import auth_method,require_auth,prepare_research_workspace
 from .antigravity import agy_path, require_agy_auth, build_agy_command, agy_prompt, parse_agy_result, research_env
-from .workflow import create_run, execute_run, load_manifest
+from .workflow import create_run, execute_run, load_manifest, write_atomic
+from .models import catalog, choose
 from . import freellmapi_review
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -226,6 +227,8 @@ def main(argv=None):
     sub=parser.add_subparsers(dest="command",required=True)
     sub.add_parser("doctor",help="Check local dependencies and project sources")
     sub.add_parser("quota",help="Read live Codex seven-day quota without inference")
+    p=sub.add_parser("models",help="Inspect the authenticated CLI model catalog without inference")
+    p.add_argument("--configure",action="store_true",help="Pin advertised models and supported reasoning in local config; may select CLI default")
     sub.add_parser("login-gemini",help="Open an isolated interactive Gemini CLI for Google sign-in")
     p=sub.add_parser("ideas",help="Read ranked ideas without launching an agent")
     p.add_argument("--project",default="all")
@@ -257,6 +260,26 @@ def main(argv=None):
             return subprocess.call(["gemini","--skip-trust","--extensions","none",
                                     "--approval-mode","plan","--allowed-mcp-server-names","__sleepycrew_no_mcp__",
                                     "--policy",str(cfg["policy"])],cwd=cwd)
+        if args.command == "models":
+            entries=catalog()
+            for entry in entries:
+                print(f"  {entry['model']} ({entry['display']}) · {', '.join(entry['efforts'])}" + (" · default" if entry['default'] else ""))
+            if args.configure:
+                path=args.config.resolve()
+                raw=json.loads(path.read_text(encoding="utf-8"))
+                models=raw.setdefault("models",{})
+                reasoning=raw.setdefault("codex_reasoning",{})
+                for stage in ("plan","implement"):
+                    if stage=="plan" and cfg["planning_provider"]!="codex":continue
+                    wanted=models.get(f"codex_{stage}",models.get("codex"))
+                    effort=reasoning.get(stage,"xhigh" if stage=="plan" else "high")
+                    selected,actual=choose(entries,stage,wanted,effort)
+                    print(f"  {stage}: {wanted or 'CLI default'} → {selected} · {effort} → {actual}")
+                    models[f"codex_{stage}"]=selected
+                    reasoning[stage]=actual
+                write_atomic(path,json.dumps(raw,indent=2)+"\n")
+                print("Updated model IDs/effort only. Weekly quota and review settings unchanged.")
+            return 0
         if args.command == "quota":
             left=read_live_weekly()
             threshold=cfg["codex_reserve"]+cfg["quota_buffer"]
