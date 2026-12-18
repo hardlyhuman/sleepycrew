@@ -41,7 +41,7 @@ def build_command(stage, policy: Path, model=None):
             result[1:1] = ["--model", model]
         return result
     if stage.agent == "gemini":
-        result = ["gemini", "--sandbox", "--approval-mode", "plan", "--extensions", "none",
+        result = ["gemini", "--sandbox", "--skip-trust", "--approval-mode", "plan", "--extensions", "none",
                   "--allowed-mcp-server-names", "__sleepycrew_no_mcp__", "--policy", str(policy),
                   "--output-format", "text", "--prompt", "Follow the research brief on stdin."]
         if model:

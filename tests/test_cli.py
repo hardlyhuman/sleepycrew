@@ -39,7 +39,7 @@ esac
             config.write_text(json.dumps({"miner":str(miner),"runs":str(root/"runs"),"policy":str(policy),
                                           "projects":{"personal":None},"codex_reserve":40}))
             args=["--config",str(config),"run","--project","personal","--for","5m"]
-            with patch.dict(os.environ,{"PATH":str(bin_dir)+os.pathsep+os.environ["PATH"]}):
+            with patch.dict(os.environ,{"PATH":str(bin_dir)+os.pathsep+os.environ["PATH"],"GEMINI_API_KEY":"test-only-no-network"}):
                 with redirect_stdout(io.StringIO()),redirect_stderr(io.StringIO()):
                     self.assertEqual(main(args),0)
                     self.assertFalse((root/"runs").exists())

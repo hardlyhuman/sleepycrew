@@ -14,6 +14,7 @@ from . import __version__
 from .core import Candidate, STAGES, build_command, parse_duration, select_candidates
 from .process import run_command, ProcessFailure
 from .quota import read_live_weekly, enforce_weekly
+from .gemini_setup import auth_method,require_auth,prepare_research_workspace
 from .workflow import create_run, execute_run, load_manifest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -126,6 +127,9 @@ def run_live(cfg, run, seconds):
     cfg["runs"].mkdir(parents=True,exist_ok=True)
     if not cfg["policy"].is_file():
         raise ValueError("Gemini research policy missing; refusing to run")
+    if any(t["stages"]["research"]["status"]!="complete"
+           for t in load_manifest(run)["tasks"] if t["status"] not in ("complete","needs_review")):
+        require_auth()
     for name in ("claude","gemini","codex","git"):
         if not shutil.which(name):
             raise ValueError(f"Required executable not on PATH: {name}")
@@ -175,6 +179,7 @@ def main(argv=None):
     sub=parser.add_subparsers(dest="command",required=True)
     sub.add_parser("doctor",help="Check local dependencies and project sources")
     sub.add_parser("quota",help="Read live Codex seven-day quota without inference")
+    sub.add_parser("login-gemini",help="Open an isolated interactive Gemini CLI for Google sign-in")
     p=sub.add_parser("ideas",help="Read ranked ideas without launching an agent")
     p.add_argument("--project",default="all")
     p.add_argument("--limit",type=int,default=20)
@@ -195,6 +200,14 @@ def main(argv=None):
     args=parser.parse_args(argv)
     try:
         cfg=read_config(args.config.resolve())
+        if args.command=="login-gemini":
+            if not cfg["policy"].is_file():
+                raise ValueError("Gemini research policy missing")
+            cwd=prepare_research_workspace(cfg["runs"]/".gemini-login")
+            print("Choose Sign in with Google using the account that has your Gemini subscription. Exit Gemini after sign-in.",flush=True)
+            return subprocess.call(["gemini","--skip-trust","--extensions","none",
+                                    "--approval-mode","plan","--allowed-mcp-server-names","__sleepycrew_no_mcp__",
+                                    "--policy",str(cfg["policy"])],cwd=cwd)
         if args.command == "quota":
             left=read_live_weekly()
             threshold=cfg["codex_reserve"]+cfg["quota_buffer"]
@@ -211,6 +224,9 @@ def main(argv=None):
                 valid=path is None or (path/".git").exists()
                 print(f"Project {key}: {path or 'standalone'} {'OK' if valid else 'MISSING'}")
                 ok=ok and valid
+            method=auth_method()
+            print(f"Gemini auth: {'configured ('+method+')' if method else 'MISSING — run ./crew login-gemini'}")
+            ok=ok and bool(method)
             print("Live authentication and agent execution are not tested by doctor.")
             return 0 if ok else 1
         if args.command == "ideas":
@@ -259,6 +275,7 @@ def main(argv=None):
         if not args.execute:
             print("No agents started. Add --execute to run.")
             return 0
+        require_auth()
         run=create_run(cfg["runs"],selected)
         print(f"Run directory: {run}")
         return run_live(cfg,run,max(0,deadline-time.monotonic()))

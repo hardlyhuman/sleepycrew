@@ -1,6 +1,6 @@
 # SleepyCrew
 
-**Working name · v0.1.1 · local orchestration prototype**
+**Working name · v0.1.2 · local orchestration prototype**
 
 **Built on top of [Sleepytoken](https://github.com/erkamyaman/sleepytoken) by erKam Yaman.** See [upstream attribution](ACKNOWLEDGMENTS.md).
 
@@ -83,3 +83,7 @@ The self-development profile discovers ROADMAP.md tasks from the committed proje
 ## Pipelined execution
 
 The local dogfood setup allows six tasks in flight, one Claude supervisor/reviewer at a time, two concurrent Gemini research calls, and exactly one Codex implementer. Up to 20 tasks may be selected; completed yield depends on stage runtime and quotas. When the weekly guard closes Codex, research can continue and implementation pauses. Separate task patches use the same base; inspect and integrate them manually in dependency order.
+
+## Gemini first-time authentication
+
+Run `./crew login-gemini`, choose **Sign in with Google** with your intended subscription account, complete the browser sign-in, then exit Gemini. `./crew doctor` detects a configured auth method without sending an inference request. Resume the existing run with `./crew resume latest --for 6h --execute`. SleepyCrew uses a fresh isolated research directory for each Gemini call, trusts only that workspace for the session, disables its local hooks and skills, and preserves plan mode, sandbox and the deny-by-default research policy. Missing auth fails before planning; a Gemini auth failure pauses active pipelines.

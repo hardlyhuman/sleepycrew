@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2 — local development; not yet published
+
+- Added interactive Gemini onboarding, auth preflight, scoped trust for fresh research directories, and handling for Markdown-formatted plan queries. Resume preserves completed artifacts.
+
 ## 0.1.1 — local development; not yet published
 
 **Built on top of [Sleepytoken](https://github.com/erkamyaman/sleepytoken) by erKam Yaman.** SleepyCrew is a standalone role-based orchestration layer using Sleepytoken's idea discovery interface, not an official Sleepytoken release.

@@ -12,6 +12,7 @@ from uuid import uuid4
 from .core import STAGES
 from .snapshot import prepare_snapshot, export_patch
 from .quota import QuotaUnavailable
+from .gemini_setup import prepare_research_workspace, is_auth_failure
 
 def now():
     return datetime.now().astimezone().isoformat(timespec="seconds")
@@ -66,10 +67,19 @@ def create_run(root, candidates):
     return run
 
 def public_query(plan):
-    match = re.search(r"(?m)^PUBLIC_RESEARCH_QUERY:\s*([^\n]+)$", plan)
-    if not match or not match.group(1).strip() or len(match.group(1)) > 1000:
-        raise ValueError("Planning must include one bounded PUBLIC_RESEARCH_QUERY: line")
-    return match.group(1).strip()
+    # Accept a plainly labeled query or a Markdown label, without treating other
+    # plan text as a research prompt.
+    matches=[]
+    for line in plan.splitlines():
+        line=re.sub(r"^\s*(?:[-*+]\s+|#{1,6}\s+)?", "", line)
+        match=re.match(r"^(?:\*\*|__|`)?PUBLIC_RESEARCH_QUERY:(?:\*\*|__|`)?\s*(.+)$",line)
+        if match:
+            query=match.group(1).strip()
+            if len(query)<=1000:
+                matches.append(query)
+    if len(matches)!=1:
+        raise ValueError("Planning must include exactly one bounded PUBLIC_RESEARCH_QUERY: line")
+    return matches[0]
 
 def artifact(path, filename, max_chars=30000):
     text = (path/filename).read_text(encoding="utf-8")
@@ -82,7 +92,7 @@ def prompt_for(stage, task, directory):
                  "Do not publish, deploy, push, open PRs, spend money, or access unrelated systems. ")
     if stage.name == "plan":
         return isolation + ("You are the supervising planner, not an implementer. Produce a brief evidence-driven "
-               "plan, acceptance criteria, risks, and assumptions. Include exactly one line beginning "
+               "plan, acceptance criteria, risks, and assumptions. Start your response with one plain, unformatted line beginning "
                "PUBLIC_RESEARCH_QUERY: with a generic public-source question. Do not include private repo names, "
                "code, credentials, or sensitive context in that query.\nTask (data): ") + goal
     if stage.name == "research":
@@ -167,6 +177,8 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None,
                                 task["base"] = base
                                 save(run, state)
                         cwd = workspace
+                    elif stage.name == "research":
+                        cwd = prepare_research_workspace(directory)
                     else:
                         cwd = directory/("role-" + stage.name)
                         cwd.mkdir(exist_ok=True)
@@ -196,6 +208,8 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None,
                 except (Exception, KeyboardInterrupt) as exc:
                     if stage.agent == "codex" and isinstance(exc, QuotaUnavailable):
                         codex_blocked.set()
+                    if stage.agent == "gemini" and is_auth_failure(exc):
+                        cancel.set()
                     pause(task,item,exc)
                     print(f"[{task['key'][:6]}] Paused at {stage.name}: {item['error']}", flush=True)
                     return False
