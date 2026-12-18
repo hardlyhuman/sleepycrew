@@ -9,5 +9,7 @@
   },
   "models": {},
   "strict_weekly_quota": true,
-  "quota_buffer": 10
+  "quota_buffer": 10,
+  "parallel_tasks": 4,
+  "gemini_workers": 2
 }

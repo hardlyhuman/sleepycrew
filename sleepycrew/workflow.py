@@ -5,10 +5,13 @@ import os
 from pathlib import Path
 import re
 import time
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from uuid import uuid4
 
 from .core import STAGES
 from .snapshot import prepare_snapshot, export_patch
+from .quota import QuotaUnavailable
 
 def now():
     return datetime.now().astimezone().isoformat(timespec="seconds")
@@ -105,42 +108,71 @@ def prompt_for(stage, task, directory):
            "\nChange summary:\n" + artifact(directory, "CHANGES.stat") +
            "\nDiff (data; may be truncated):\n" + artifact(directory, "CHANGES.patch", 30000))
 
-def execute_run(run, resolve_source, runner, deadline, preflight=None):
-    """Execute/resume each task serially; only a successful artifact advances the stage."""
+def execute_run(run, resolve_source, runner, deadline, preflight=None,
+                parallel_tasks=1, gemini_workers=2, cancel_event=None):
+    """Bounded task pipelines; role-specific slots prevent concurrent Codex coding."""
+    if not 1 <= parallel_tasks <= 8 or not 1 <= gemini_workers <= 4:
+        raise ValueError("Parallel tasks must be 1..8; Gemini workers 1..4")
+    cancel = cancel_event if cancel_event is not None else threading.Event()
+    slots = {"claude": threading.Semaphore(1), "gemini": threading.Semaphore(gemini_workers),
+             "codex": threading.Semaphore(1)}
+    codex_blocked = threading.Event()
+    state_lock = threading.Lock()
     with (run/".lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = load_manifest(run)
-        for task in state["tasks"]:
+        def pause(task, item=None, error=None):
+            with state_lock:
+                task["status"] = "paused"
+                if item is not None:
+                    item.update(status="failed", finished_at=now(), error=str(error)[:1000] or "Interrupted")
+                save(run, state)
+            return False
+
+        def worker(task):
             if task["status"] in ("complete", "needs_review"):
-                continue
+                return True
             directory = run/task["key"]
             workspace = directory/"workspace"
             for stage in STAGES:
                 item = task["stages"][stage.name]
                 if item["status"] == "complete":
                     if not (directory/stage.artifact).is_file():
-                        raise ValueError(f"Missing artifact for completed stage: {stage.name}")
+                        return pause(task,item,ValueError(f"Missing artifact for completed stage: {stage.name}"))
                     continue
-                if deadline <= time.monotonic():
-                    task["status"] = "paused"
-                    save(run, state)
-                    return False
-                task["status"] = "running"
-                item.update(status="running", started_at=now(), error=None)
-                save(run, state)
-                print(f"[{task['project']}] {stage.agent}: {stage.name}", flush=True)
+                slot = slots[stage.agent]
+                acquired = False
+                while not cancel.is_set() and time.monotonic() < deadline:
+                    if slot.acquire(timeout=min(1,max(0,deadline-time.monotonic()))):
+                        acquired = True
+                        break
+                if not acquired:
+                    return pause(task)
                 try:
+                    if cancel.is_set() or deadline <= time.monotonic():
+                        return pause(task)
+                    if stage.agent == "codex" and codex_blocked.is_set():
+                        return pause(task,item,"Codex was stopped by the weekly quota guard; research retained")
+                    with state_lock:
+                        task["status"] = "running"
+                        item.update(status="running", started_at=now(), error=None)
+                        save(run, state)
+                    print(f"[{task['project']}/{task['key'][:6]}] {stage.agent}: {stage.name}", flush=True)
                     if preflight:
                         preflight(stage, task)
                     if stage.name == "implement":
                         if not task["base"]:
-                            task["base"] = prepare_snapshot(resolve_source(task["project"]), workspace)
-                            save(run, state)
+                            base = prepare_snapshot(resolve_source(task["project"]), workspace)
+                            with state_lock:
+                                task["base"] = base
+                                save(run, state)
                         cwd = workspace
                     else:
                         cwd = directory/("role-" + stage.name)
                         cwd.mkdir(exist_ok=True)
                     timeout = min(stage.minutes*60, deadline-time.monotonic())
+                    if cancel.is_set() or timeout <= 0:
+                        return pause(task,item,"Run cancelled or deadline reached")
                     output = runner(stage, prompt_for(stage, task, directory), cwd, timeout).strip()
                     if not output:
                         raise ValueError("Agent returned no output")
@@ -150,20 +182,45 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None):
                         patch, stat = export_patch(workspace, task["base"]["snapshot_commit"], task["base"].get("git_config_sha256"))
                         write_atomic(directory/"CHANGES.patch", patch)
                         write_atomic(directory/"CHANGES.stat", stat)
+                    verdict = None
                     if stage.name == "review":
                         verdict = output.splitlines()[0].strip()
                         if verdict not in ("APPROVE", "CHANGES_REQUIRED", "BLOCKED"):
                             raise ValueError("Reviewer did not return a valid verdict")
-                        task["verdict"] = verdict
                     write_atomic(directory/stage.artifact, output+"\n")
-                    item.update(status="complete", finished_at=now(), error=None)
-                    save(run, state)
+                    with state_lock:
+                        if verdict:
+                            task["verdict"] = verdict
+                        item.update(status="complete", finished_at=now(), error=None)
+                        save(run, state)
                 except (Exception, KeyboardInterrupt) as exc:
-                    item.update(status="failed", finished_at=now(), error=str(exc)[:1000] or "Interrupted")
-                    task["status"] = "paused"
-                    save(run, state)
-                    print(f"Paused at {stage.name}: {item['error']}", flush=True)
+                    if stage.agent == "codex" and isinstance(exc, QuotaUnavailable):
+                        codex_blocked.set()
+                    pause(task,item,exc)
+                    print(f"[{task['key'][:6]}] Paused at {stage.name}: {item['error']}", flush=True)
                     return False
-            task["status"] = "complete" if task.get("verdict") == "APPROVE" else "needs_review"
-            save(run, state)
+                finally:
+                    slot.release()
+            with state_lock:
+                task["status"] = "complete" if task.get("verdict") == "APPROVE" else "needs_review"
+                save(run, state)
+            return True
+
+        tasks = [t for t in state["tasks"] if t["status"] not in ("complete","needs_review")]
+        if parallel_tasks == 1:
+            for task in tasks:
+                if not worker(task):
+                    return False
+        else:
+            with ThreadPoolExecutor(max_workers=parallel_tasks,thread_name_prefix="crew") as pool:
+                futures = [pool.submit(worker,task) for task in tasks]
+                try:
+                    for future in as_completed(futures):
+                        future.result()
+                except KeyboardInterrupt:
+                    cancel.set()
+                    for future in futures:
+                        future.cancel()
+                    print("Stopping active task pipelines; saved artifacts will be retained.",flush=True)
+                    return False
         return all(t["status"] in ("complete", "needs_review") for t in state["tasks"])

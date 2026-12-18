@@ -8,10 +8,11 @@ import shutil
 import subprocess
 import sys
 import time
+import threading
 
 from . import __version__
 from .core import Candidate, STAGES, build_command, parse_duration, select_candidates
-from .process import run_command
+from .process import run_command, ProcessFailure
 from .quota import read_live_weekly, enforce_weekly
 from .workflow import create_run, execute_run, load_manifest
 
@@ -38,6 +39,10 @@ def read_config(path):
     config["quota_buffer"] = float(config.get("quota_buffer", 10))
     if not 0 <= config["quota_buffer"] <= 100 - config["codex_reserve"]:
         raise ValueError("Invalid weekly quota buffer")
+    config["parallel_tasks"] = int(config.get("parallel_tasks",1))
+    config["gemini_workers"] = int(config.get("gemini_workers",2))
+    if not 1 <= config["parallel_tasks"] <= 8 or not 1 <= config["gemini_workers"] <= 4:
+        raise ValueError("parallel_tasks must be 1..8 and gemini_workers 1..4")
     return config
 
 def mine(cfg, project, count=20):
@@ -92,7 +97,7 @@ def show_candidates(items):
 
 def check_weekly(cfg):
     left = enforce_weekly(read_live_weekly(),cfg["codex_reserve"],cfg["quota_buffer"])
-    print(f"  Live weekly quota: {left:g}% left; buffered stop {cfg['codex_reserve']+cfg['quota_buffer']:g}%",flush=True)
+    print(f"  Live weekly quota: {left:g}% left; stop threshold {cfg['codex_reserve']+cfg['quota_buffer']:g}%",flush=True)
     return left
 
 def preflight(cfg, stage, task):
@@ -130,13 +135,24 @@ def run_live(cfg, run, seconds):
         try:
             if sys.platform == "darwin" and shutil.which("caffeinate"):
                 keepawake=subprocess.Popen(["caffeinate","-i","-w",str(os.getpid())])
+            cancel = threading.Event()
             def runner(stage,prompt,cwd,timeout):
                 model = cfg.get("models",{}).get(stage.agent)
-                monitor = (lambda: check_weekly(cfg)) if stage.agent == "codex" and cfg["strict_weekly_quota"] else None
-                return run_command(build_command(stage,cfg["policy"],model),prompt,cwd,timeout,monitor=monitor)
+                last_quota = time.monotonic()
+                def monitor():
+                    nonlocal last_quota
+                    if cancel.is_set():
+                        raise ProcessFailure("Run interrupted")
+                    if (stage.agent == "codex" and cfg["strict_weekly_quota"]
+                            and time.monotonic()-last_quota >= 10):
+                        check_weekly(cfg)
+                        last_quota = time.monotonic()
+                return run_command(build_command(stage,cfg["policy"],model),prompt,cwd,timeout,monitor=monitor,poll_interval=2)
             complete = execute_run(run, lambda project: cfg["projects"][project],
                                    runner, time.monotonic()+seconds,
-                                   lambda stage,task: preflight(cfg,stage,task))
+                                   lambda stage,task: preflight(cfg,stage,task),
+                                   parallel_tasks=cfg["parallel_tasks"],gemini_workers=cfg["gemini_workers"],
+                                   cancel_event=cancel)
         finally:
             if keepawake and keepawake.poll() is None:
                 keepawake.terminate()
@@ -182,7 +198,7 @@ def main(argv=None):
         if args.command == "quota":
             left=read_live_weekly()
             threshold=cfg["codex_reserve"]+cfg["quota_buffer"]
-            print(f"Weekly Codex remaining: {left:g}% · reserve {cfg['codex_reserve']:g}% · buffered stop {threshold:g}%")
+            print(f"Weekly Codex remaining: {left:g}% · reserve {cfg['codex_reserve']:g}% · stop threshold {threshold:g}%")
             return 0 if left>threshold else 2
         if args.command == "doctor":
             ok=True
@@ -218,8 +234,8 @@ def main(argv=None):
             for task in state["tasks"]:
                 print(f"  [{task['project']}] {task['status']} · " + ", ".join(k+":"+v["status"] for k,v in task["stages"].items()))
             return run_live(cfg,run,max(0,deadline-time.monotonic())) if args.execute else 0
-        if not 1<=args.max_tasks<=6:
-            raise ValueError("--max-tasks must be 1..6")
+        if not 1<=args.max_tasks<=20:
+            raise ValueError("--max-tasks must be 1..20")
         if args.task is not None:
             if args.project not in cfg["projects"] or not args.task.strip():
                 raise ValueError("--task needs a valid single project and nonempty text")
@@ -236,6 +252,7 @@ def main(argv=None):
         if cfg["strict_weekly_quota"]:
             print(f"Weekly guard: stop Codex at {cfg['codex_reserve']+cfg['quota_buffer']:g}% (requested reserve {cfg['codex_reserve']:g}%); fail closed if unavailable")
 
+        print(f"Pipeline: {cfg['parallel_tasks']} task slots · Claude 1 · Gemini {cfg['gemini_workers']} · Codex 1")
         show_candidates(selected)
         if not selected:
             return 0
