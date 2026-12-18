@@ -20,5 +20,7 @@
   "codex_reasoning": {
     "plan": "high",
     "implement": "medium"
-  }
+  },
+  "review_provider": "claude",
+  "freellmapi_review_projects": []
 }

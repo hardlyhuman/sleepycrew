@@ -125,7 +125,7 @@ def is_claude_limit(message):
 
 def execute_run(run, resolve_source, runner, deadline, preflight=None,
                 parallel_tasks=1, gemini_workers=2, cancel_event=None,
-                stages=STAGES, claude_review_limit=None):
+                stages=STAGES, claude_review_limit=None, freellmapi_review_projects=()):
     """Bounded task pipelines; role-specific slots prevent concurrent Codex coding."""
     if not 1 <= parallel_tasks <= 8 or not 1 <= gemini_workers <= 4:
         raise ValueError("Parallel tasks must be 1..8; Gemini workers 1..4")
@@ -133,9 +133,10 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None,
         raise ValueError("claude_review_limit must be a nonnegative integer or null")
     cancel = cancel_event if cancel_event is not None else threading.Event()
     slots = {"claude": threading.Semaphore(1), "gemini": threading.Semaphore(gemini_workers),
-             "codex": threading.Semaphore(1)}
+             "codex": threading.Semaphore(1), "freellmapi": threading.Semaphore(1)}
     codex_blocked = threading.Event()
     claude_blocked = threading.Event()
+    freellmapi_blocked = threading.Event()
     state_lock = threading.Lock()
     with (run/".lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -176,6 +177,11 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None,
                     if stage.agent == "codex" and codex_blocked.is_set():
                         return pause(task,item,"Codex was stopped by a quota or model compatibility error; research retained")
                     with state_lock:
+                        if stage.name == "review" and stage.agent == "freellmapi" and (freellmapi_blocked.is_set() or task["project"] not in freellmapi_review_projects):
+                            task["status"] = "paused"
+                            item.update(status="deferred", agent="freellmapi", error="Free review unavailable or project not explicitly approved; patch retained")
+                            save(run, state)
+                            return False
                         if stage.name == "review" and stage.agent == "claude":
                             if claude_blocked.is_set() or (claude_review_limit is not None and reviews_used >= claude_review_limit):
                                 task["status"] = "paused"
@@ -232,6 +238,8 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None,
                             (isinstance(exc, ProcessFailure) and any(code in str(exc) for code in
                                 ("model_not_found", "model_not_in_accessible_catalog")))):
                         codex_blocked.set()
+                    if stage.agent == "freellmapi":
+                        freellmapi_blocked.set()
                     if stage.agent == "claude" and is_claude_limit(str(exc)):
                         claude_blocked.set()
                     if stage.agent == "gemini" and is_auth_failure(exc):

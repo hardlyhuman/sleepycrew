@@ -17,6 +17,7 @@ from .quota import read_live_weekly, enforce_weekly
 from .gemini_setup import auth_method,require_auth,prepare_research_workspace
 from .antigravity import agy_path, require_agy_auth, build_agy_command, agy_prompt, parse_agy_result, research_env
 from .workflow import create_run, execute_run, load_manifest
+from . import freellmapi_review
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -38,7 +39,11 @@ def read_config(path):
     if config["research_provider"] not in ("gemini","agy"):
         raise ValueError("research_provider must be gemini or agy")
     config["planning_provider"] = config.get("planning_provider", "claude")
-    workflow_stages(config["planning_provider"])
+    config["review_provider"] = config.get("review_provider", "claude")
+    workflow_stages(config["planning_provider"],config["review_provider"])
+    allowed=config.get("freellmapi_review_projects",[])
+    if not isinstance(allowed,list) or any(not isinstance(p,str) or p not in config["projects"] for p in allowed):
+        raise ValueError("freellmapi_review_projects must list configured project keys")
     limit = config.get("claude_review_limit")
     if limit is not None and (not isinstance(limit,int) or isinstance(limit,bool) or limit < 0):
         raise ValueError("claude_review_limit must be a nonnegative integer or null")
@@ -145,7 +150,9 @@ def run_live(cfg, run, seconds):
     if any(t["stages"]["research"]["status"]!="complete"
            for t in load_manifest(run)["tasks"] if t["status"] not in ("complete","needs_review")):
         require_research_auth(cfg)
-    for name in ("claude","codex","git"):
+    active_stages=workflow_stages(cfg["planning_provider"],cfg["review_provider"])
+    required={"codex","git"} | ({"claude"} if any(s.agent=="claude" for s in active_stages) else set())
+    for name in sorted(required):
         if not shutil.which(name):
             raise ValueError(f"Required executable not on PATH: {name}")
     with (cfg["runs"]/".active.lock").open("a+") as active:
@@ -168,6 +175,8 @@ def run_live(cfg, run, seconds):
                             and time.monotonic()-last_quota >= 10):
                         check_weekly(cfg)
                         last_quota = time.monotonic()
+                if stage.agent=="freellmapi":
+                    return freellmapi_review.review(prompt,cwd,timeout,monitor)
                 if stage.agent=="gemini" and cfg["research_provider"]=="agy":
                     command=build_agy_command(agy_path(),cfg.get("models",{}).get("agy","gemini-4-neon-xhigh"))
                     raw=run_command(command,agy_prompt(prompt),cwd,timeout,env=research_env(),monitor=monitor,poll_interval=2)
@@ -177,8 +186,9 @@ def run_live(cfg, run, seconds):
                                    runner, time.monotonic()+seconds,
                                    lambda stage,task: preflight(cfg,stage,task),
                                    parallel_tasks=cfg["parallel_tasks"],gemini_workers=cfg["gemini_workers"],
-                                   cancel_event=cancel, stages=workflow_stages(cfg["planning_provider"]),
-                                   claude_review_limit=cfg.get("claude_review_limit"))
+                                   cancel_event=cancel, stages=active_stages,
+                                   claude_review_limit=cfg.get("claude_review_limit"),
+                                   freellmapi_review_projects=cfg.get("freellmapi_review_projects",[]))
         finally:
             if keepawake and keepawake.poll() is None:
                 keepawake.terminate()
@@ -187,14 +197,16 @@ def run_live(cfg, run, seconds):
     return 0 if complete else 2
 
 def show_routing(cfg):
-    stages = workflow_stages(cfg["planning_provider"])
+    stages = workflow_stages(cfg["planning_provider"],cfg["review_provider"])
     print(" → ".join(f"{s.agent}:{s.name}" for s in stages))
     for stage in stages:
         if stage.agent == "codex":
             model=cfg.get("models",{}).get(f"codex_{stage.name}",cfg.get("models",{}).get("codex","CLI default"))
             effort=cfg.get("codex_reasoning",{}).get(stage.name,"default")
             print(f"  Codex {stage.name}: {model} · reasoning {effort}")
-    if cfg.get("claude_review_limit") is not None:
+    if cfg["review_provider"]=="freellmapi":
+        print(f"FreeLLMAPI review: Kilo Auto Free · approved projects: {', '.join(cfg.get('freellmapi_review_projects',[])) or 'none'} · no tools")
+    elif cfg.get("claude_review_limit") is not None:
         print(f"Claude review budget: {cfg['claude_review_limit']} attempts total per run (unreviewed patches retained)")
     if cfg["strict_weekly_quota"]:
         print(f"Weekly guard: stop all Codex stages at {cfg['codex_reserve']+cfg['quota_buffer']:g}% remaining; fail closed if unavailable")

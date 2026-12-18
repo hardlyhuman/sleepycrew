@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6 — local development; not yet published
+
+- Added opt-in, project-scoped direct review via the local FreeLLMAPI Kilo Auto Free route, with a bounded request, strict verdict validation and fail-closed review behavior. Claude is not required in the Codex-led FreeLLMAPI workflow.
+
 ## 0.1.5 — local development; not yet published
 
 - Added optional read-only Codex planning, stage-specific models and reasoning, shared weekly quota protection for planner and implementer, and persistent Claude review attempt budgets. Unreviewed patches are explicitly deferred and resumable.
