@@ -4,10 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sleepycrew"
-version = "0.1.0"
-description = "Role-based project orchestration over Sleepytoken idea sources"
+version = "0.1.1"
+description = "Role-based multi-agent orchestration built on top of Sleepytoken"
 requires-python = ">=3.9"
 readme = "README.md"
+
+[project.urls]
+Repository = "https://github.com/hardlyhuman/sleepycrew"
+Upstream = "https://github.com/erkamyaman/sleepytoken"
 
 [project.scripts]
 sleepycrew = "sleepycrew.cli:main"

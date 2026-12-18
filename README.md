@@ -1,6 +1,8 @@
 # SleepyCrew
 
-**Working name · v0.1.0 · local orchestration prototype**
+**Working name · v0.1.1 · local orchestration prototype**
+
+**Built on top of [Sleepytoken](https://github.com/erkamyaman/sleepytoken) by erKam Yaman.** See [upstream attribution](ACKNOWLEDGMENTS.md).
 
 Use surplus agent subscription capacity as a role-based research and engineering team instead of a pool of interchangeable coding agents. SleepyCrew consumes the structured idea feed from [Sleepytoken](https://github.com/erkamyaman/sleepytoken) v1.1.0, then runs each selected task through fixed roles. It is a separate tool, not a fork or a modification of Sleepytoken.
 
@@ -70,10 +72,14 @@ Working name, license, upstream attribution and release branding should be final
 
 ## Weekly-only usage guard and self-development
 
-In strict weekly mode, the orchestrator reads the live Codex account quota through the installed app-server protocol before implementation and polls while the Codex subprocess runs. The weekly window must explicitly report a seven-day duration and an unexpired reset timestamp. The local dogfood setup uses a 50% reserve plus a 10-point buffer (stop at 60% remaining). A failed or unknown quota read pauses coding; no fallback to stale logs. This is not a provider-enforced hard cap: telemetry latency, in-flight requests and simultaneous usage can still overshoot the observed threshold.
+In strict weekly mode, the orchestrator reads the live Codex account quota through the installed app-server protocol before implementation and polls while the Codex subprocess runs. The weekly window must explicitly report a seven-day duration and an unexpired reset timestamp. The local dogfood setup uses a 50% reserve and zero additional buffer (stop at 50% remaining). A failed or unknown quota read pauses coding; no fallback to stale logs. This is not a provider-enforced hard cap: telemetry latency, in-flight requests and simultaneous usage can still overshoot the observed threshold.
 
     ./crew quota
-    ./crew run --project sleepycrew --max-tasks 6 --for 6h --dry-run
-    ./crew run --project sleepycrew --max-tasks 6 --for 6h --execute
+    ./crew run --project sleepycrew --max-tasks 18 --for 6h --dry-run
+    ./crew run --project sleepycrew --max-tasks 18 --for 6h --execute
 
 The self-development profile discovers ROADMAP.md tasks from the committed project checkout. Each task uses an independent snapshot of the same committed base; patches may need manual conflict resolution. Do not apply any patch or push before review.
+
+## Pipelined execution
+
+The local dogfood setup allows six tasks in flight, one Claude supervisor/reviewer at a time, two concurrent Gemini research calls, and exactly one Codex implementer. Up to 20 tasks may be selected; completed yield depends on stage runtime and quotas. When the weekly guard closes Codex, research can continue and implementation pauses. Separate task patches use the same base; inspect and integrate them manually in dependency order.

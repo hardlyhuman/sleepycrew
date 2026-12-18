@@ -1,0 +1,16 @@
+# Changelog
+
+## 0.1.1 — local development; not yet published
+
+**Built on top of [Sleepytoken](https://github.com/erkamyaman/sleepytoken) by erKam Yaman.** SleepyCrew is a standalone role-based orchestration layer using Sleepytoken's idea discovery interface, not an official Sleepytoken release.
+
+- Parallel task pipelines with one Claude supervisor lane, configurable Gemini research lanes, and exactly one Codex implementation lane.
+- Weekly Codex quota monitoring, configurable reserve and buffer, and fail-closed behavior on unavailable quota data.
+- Research artifacts remain resumable when the quota guard pauses implementation.
+- Self-development backlog for testing the product on its own source, plus isolated patches and review reports.
+- Tests cover simultaneous research, serialized implementation and quota-triggered pauses.
+
+## 0.1.0 — local MVP
+
+- Initial Claude → Gemini → Codex → Claude workflow with Sleepytoken source discovery.
+- Resumable handoffs, local Git snapshots, human-reviewed patches and morning reports.
