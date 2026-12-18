@@ -39,6 +39,6 @@ def require_auth():
 def is_auth_failure(error):
     message=str(error).lower()
     return ("auth method" in message or "authentication required" in message
-            or "not authenticated" in message or "please login" in message
+            or "not authenticated" in message or "not signed in" in message or "failed to sign in" in message or "please login" in message
             or "please sign in" in message or "please log in" in message
             or "gemini exited 41" in message)

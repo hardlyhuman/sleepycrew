@@ -1,6 +1,6 @@
 # SleepyCrew
 
-**Working name · v0.1.2 · local orchestration prototype**
+**Working name · v0.1.3 · local orchestration prototype**
 
 **Built on top of [Sleepytoken](https://github.com/erkamyaman/sleepytoken) by erKam Yaman.** See [upstream attribution](ACKNOWLEDGMENTS.md).
 
@@ -9,7 +9,7 @@ Use surplus agent subscription capacity as a role-based research and engineering
 | Stage | Agent | Role | Local handoff |
 |---|---|---|---|
 | Plan | Claude Code | Refine the task into acceptance criteria and a public research question | PLAN.md |
-| Research | Gemini CLI | Public-source research in sandboxed plan mode | RESEARCH.md |
+| Research | Gemini via Antigravity CLI (or legacy Gemini CLI) | Public-source research in sandboxed plan mode | RESEARCH.md |
 | Implement | Codex CLI | Coding/content, local tests in a committed-tree snapshot | IMPLEMENTATION.md, CHANGES.patch |
 | Review | Claude Code | Review evidence, tests, and patch; recommend a verdict | REVIEW.md |
 
@@ -84,6 +84,8 @@ The self-development profile discovers ROADMAP.md tasks from the committed proje
 
 The local dogfood setup allows six tasks in flight, one Claude supervisor/reviewer at a time, two concurrent Gemini research calls, and exactly one Codex implementer. Up to 20 tasks may be selected; completed yield depends on stage runtime and quotas. When the weekly guard closes Codex, research can continue and implementation pauses. Separate task patches use the same base; inspect and integrate them manually in dependency order.
 
-## Gemini first-time authentication
+## Gemini research provider authentication
 
-Run `./crew login-gemini`, choose **Sign in with Google** with your intended subscription account, complete the browser sign-in, then exit Gemini. `./crew doctor` detects a configured auth method without sending an inference request. Resume the existing run with `./crew resume latest --for 6h --execute`. SleepyCrew uses a fresh isolated research directory for each Gemini call, trusts only that workspace for the session, disables its local hooks and skills, and preserves plan mode, sandbox and the deny-by-default research policy. Missing auth fails before planning; a Gemini auth failure pauses active pipelines.
+Google's discontinued individual Gemini CLI authentication is replaced by Antigravity CLI. Configure `research_provider: agy` and install the official CLI from https://antigravity.google/docs/getting-started/. Run `agy login` or `./crew login-gemini` and use the intended Google subscription. The legacy Gemini CLI adapter remains available for explicitly supported authentication methods. `./crew doctor` detects a configured auth method without sending an inference request. Resume the existing run with `./crew resume latest --for 6h --execute`. SleepyCrew uses a fresh isolated research directory for each Gemini call, trusts only that workspace for the session, disables its local hooks and skills, and preserves plan mode, sandbox and the deny-by-default research policy. Missing auth fails before planning; a Gemini auth failure pauses active pipelines.
+
+Antigravity research uses an explicitly selected Gemini model (local default: `gemini-4-neon-xhigh`; see `agy models` for entitlement), isolated task cwd, plan mode, sandbox, and session permission rules denying shell commands, file reads/writes, MCP and browser execution. Account login is required and API-key environment variables are removed for the subprocess. Only vetted research domains are auto-approved. Provider tool rules and global plugins are defense-in-depth, not a formal sandbox; verify live behavior before unattended use.

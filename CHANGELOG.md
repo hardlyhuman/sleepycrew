@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3 — local development; not yet published
+
+- Added an Antigravity CLI adapter for Gemini subscription-based research after the legacy individual Gemini Code Assist authentication shutdown. Preserved resume and weekly quota settings, with scoped role permissions.
+
 ## 0.1.2 — local development; not yet published
 
 - Added interactive Gemini onboarding, auth preflight, scoped trust for fresh research directories, and handling for Markdown-formatted plan queries. Resume preserves completed artifacts.

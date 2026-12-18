@@ -15,6 +15,7 @@ from .core import Candidate, STAGES, build_command, parse_duration, select_candi
 from .process import run_command, ProcessFailure
 from .quota import read_live_weekly, enforce_weekly
 from .gemini_setup import auth_method,require_auth,prepare_research_workspace
+from .antigravity import agy_path, require_agy_auth, build_agy_command, agy_prompt, parse_agy_result, research_env
 from .workflow import create_run, execute_run, load_manifest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,6 +34,9 @@ def read_config(path):
     for key in config["projects"]:
         if not key or not all(c.isalnum() or c in "-_" for c in key):
             raise ValueError("Invalid project key")
+    config["research_provider"] = config.get("research_provider","gemini")
+    if config["research_provider"] not in ("gemini","agy"):
+        raise ValueError("research_provider must be gemini or agy")
     config["codex_reserve"] = float(config.get("codex_reserve",40))
     if not 0 <= config["codex_reserve"] <= 100:
         raise ValueError("codex_reserve must be 0-100")
@@ -123,14 +127,17 @@ def preflight(cfg, stage, task):
             raise ValueError(f"Codex rate limited until {blocked.isoformat()}")
     print(f"  Codex reported {min(readable):g}% left (reserve {cfg['codex_reserve']:g}%; estimate)",flush=True)
 
+def require_research_auth(cfg):
+    return require_agy_auth(ROOT) if cfg["research_provider"]=="agy" else require_auth()
+
 def run_live(cfg, run, seconds):
     cfg["runs"].mkdir(parents=True,exist_ok=True)
     if not cfg["policy"].is_file():
         raise ValueError("Gemini research policy missing; refusing to run")
     if any(t["stages"]["research"]["status"]!="complete"
            for t in load_manifest(run)["tasks"] if t["status"] not in ("complete","needs_review")):
-        require_auth()
-    for name in ("claude","gemini","codex","git"):
+        require_research_auth(cfg)
+    for name in ("claude","codex","git"):
         if not shutil.which(name):
             raise ValueError(f"Required executable not on PATH: {name}")
     with (cfg["runs"]/".active.lock").open("a+") as active:
@@ -151,6 +158,10 @@ def run_live(cfg, run, seconds):
                             and time.monotonic()-last_quota >= 10):
                         check_weekly(cfg)
                         last_quota = time.monotonic()
+                if stage.agent=="gemini" and cfg["research_provider"]=="agy":
+                    command=build_agy_command(agy_path(),cfg.get("models",{}).get("agy","gemini-4-neon-xhigh"))
+                    raw=run_command(command,agy_prompt(prompt),cwd,timeout,env=research_env(),monitor=monitor,poll_interval=2)
+                    return parse_agy_result(raw)
                 return run_command(build_command(stage,cfg["policy"],model),prompt,cwd,timeout,monitor=monitor,poll_interval=2)
             complete = execute_run(run, lambda project: cfg["projects"][project],
                                    runner, time.monotonic()+seconds,
@@ -201,6 +212,8 @@ def main(argv=None):
     try:
         cfg=read_config(args.config.resolve())
         if args.command=="login-gemini":
+            if cfg["research_provider"]=="agy":
+                return subprocess.call([agy_path(),"login"],env=research_env())
             if not cfg["policy"].is_file():
                 raise ValueError("Gemini research policy missing")
             cwd=prepare_research_workspace(cfg["runs"]/".gemini-login")
@@ -215,7 +228,11 @@ def main(argv=None):
             return 0 if left>threshold else 2
         if args.command == "doctor":
             ok=True
-            for name,path in [(n,shutil.which(n)) for n in ("claude","gemini","codex","git")]+[
+            try:
+                research_bin=agy_path() if cfg["research_provider"]=="agy" else shutil.which("gemini")
+            except ValueError:
+                research_bin=None
+            for name,path in [(n,shutil.which(n)) for n in ("claude","codex","git")]+[(cfg["research_provider"],research_bin)]+[
                      ("Sleepytoken launcher",cfg["miner"] if cfg["miner"].is_file() and os.access(cfg["miner"],os.X_OK) else None),
                      ("Gemini policy",cfg["policy"] if cfg["policy"].is_file() else None)]:
                 print(f"{name}: {path or 'MISSING'}")
@@ -224,10 +241,13 @@ def main(argv=None):
                 valid=path is None or (path/".git").exists()
                 print(f"Project {key}: {path or 'standalone'} {'OK' if valid else 'MISSING'}")
                 ok=ok and valid
-            method=auth_method()
-            print(f"Gemini auth: {'configured ('+method+')' if method else 'MISSING — run ./crew login-gemini'}")
-            ok=ok and bool(method)
-            print("Live authentication and agent execution are not tested by doctor.")
+            try:
+                method=require_research_auth(cfg)
+                print(f"Research provider: {cfg['research_provider']} · authentication configured")
+            except (ValueError,RuntimeError) as exc:
+                print(f"Research provider: {cfg['research_provider']} · {exc}")
+                ok=False
+            print("Doctor checks configuration and sign-in status, not live model inference.")
             return 0 if ok else 1
         if args.command == "ideas":
             if not 1 <= args.limit <= 100:
@@ -268,14 +288,14 @@ def main(argv=None):
         if cfg["strict_weekly_quota"]:
             print(f"Weekly guard: stop Codex at {cfg['codex_reserve']+cfg['quota_buffer']:g}% (requested reserve {cfg['codex_reserve']:g}%); fail closed if unavailable")
 
-        print(f"Pipeline: {cfg['parallel_tasks']} task slots · Claude 1 · Gemini {cfg['gemini_workers']} · Codex 1")
+        print(f"Pipeline: {cfg['parallel_tasks']} task slots · Claude 1 · Gemini via {cfg['research_provider']} {cfg['gemini_workers']} · Codex 1")
         show_candidates(selected)
         if not selected:
             return 0
         if not args.execute:
             print("No agents started. Add --execute to run.")
             return 0
-        require_auth()
+        require_research_auth(cfg)
         run=create_run(cfg["runs"],selected)
         print(f"Run directory: {run}")
         return run_live(cfg,run,max(0,deadline-time.monotonic()))

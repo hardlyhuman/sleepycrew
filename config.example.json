@@ -7,9 +7,12 @@
     "example": "~/code/example",
     "personal": null
   },
-  "models": {},
+  "models": {
+    "agy": "gemini-4-neon-xhigh"
+  },
   "strict_weekly_quota": true,
   "quota_buffer": 10,
   "parallel_tasks": 4,
-  "gemini_workers": 2
+  "gemini_workers": 2,
+  "research_provider": "agy"
 }
