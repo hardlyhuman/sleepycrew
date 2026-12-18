@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+config.local.json
+runs/
+.venv/
+dist/
+build/
+*.egg-info/

@@ -1,0 +1,77 @@
+from dataclasses import dataclass, asdict
+from hashlib import sha256
+from pathlib import Path
+import re
+
+@dataclass(frozen=True)
+class Candidate:
+    project: str
+    text: str
+    mentions: int = 1
+    last_seen: str = ""
+    locations: tuple = ()
+
+    @property
+    def key(self):
+        return sha256((self.project + "\0" + " ".join(self.text.split())).encode()).hexdigest()[:16]
+
+    def record(self):
+        return {**asdict(self), "key": self.key}
+
+@dataclass(frozen=True)
+class Stage:
+    name: str
+    agent: str
+    minutes: int
+    artifact: str
+
+STAGES = (
+    Stage("plan", "claude", 8, "PLAN.md"),
+    Stage("research", "gemini", 35, "RESEARCH.md"),
+    Stage("implement", "codex", 45, "IMPLEMENTATION.md"),
+    Stage("review", "claude", 8, "REVIEW.md"),
+)
+
+def build_command(stage, policy: Path, model=None):
+    if stage.agent == "claude":
+        result = ["claude", "--restricted", "--strict-mcp-config", "--mcp-config",
+                  '{"mcpServers":{}}', "--disable-slash-commands", "--tools", "",
+                  "--no-session-persistence", "--output-format", "text", "--print"]
+        if model:
+            result[1:1] = ["--model", model]
+        return result
+    if stage.agent == "gemini":
+        result = ["gemini", "--sandbox", "--approval-mode", "plan", "--extensions", "none",
+                  "--allowed-mcp-server-names", "__sleepycrew_no_mcp__", "--policy", str(policy),
+                  "--output-format", "text", "--prompt", "Follow the research brief on stdin."]
+        if model:
+            result[1:1] = ["--model", model]
+        return result
+    if stage.agent == "codex":
+        result = ["codex", "--ask-for-approval", "never", "exec", "--ignore-user-config",
+                  "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.network_access=false",
+                  "--skip-git-repo-check", "--color", "never"]
+        if model:
+            result += ["--model", model]
+        return result + ["-"]
+    raise ValueError("unknown agent")
+
+def select_candidates(candidates, completed, limit):
+    seen = set(completed)
+    selected = []
+    for candidate in sorted(candidates, key=lambda c: (c.mentions, c.last_seen), reverse=True):
+        if candidate.key not in seen:
+            seen.add(candidate.key)
+            selected.append(candidate)
+            if len(selected) >= limit:
+                break
+    return selected
+
+def parse_duration(value):
+    match = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m)?", value)
+    if not match or not any(match.groups()):
+        raise ValueError("Use a duration like 30m or 2h30m")
+    seconds = int(match.group(1) or 0) * 3600 + int(match.group(2) or 0) * 60
+    if not 60 <= seconds <= 24 * 3600:
+        raise ValueError("Duration must be between 1m and 24h")
+    return seconds
