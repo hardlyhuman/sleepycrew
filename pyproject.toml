@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sleepycrew"
+version = "0.1.0"
+description = "Role-based project orchestration over Sleepytoken idea sources"
+requires-python = ">=3.9"
+readme = "README.md"
+
+[project.scripts]
+sleepycrew = "sleepycrew.cli:main"
+
+[tool.setuptools]
+packages = ["sleepycrew"]

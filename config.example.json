@@ -1,0 +1,11 @@
+{
+  "miner": "../sleepytoken-safe/sleepytoken-safe",
+  "runs": "./runs",
+  "policy": "./gemini-research-policy.toml",
+  "codex_reserve": 40,
+  "projects": {
+    "example": "~/code/example",
+    "personal": null
+  },
+  "models": {}
+}

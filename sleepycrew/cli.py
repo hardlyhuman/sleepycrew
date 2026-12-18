@@ -1,0 +1,230 @@
+import argparse
+from datetime import datetime, timedelta
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+from . import __version__
+from .core import Candidate, STAGES, build_command, parse_duration, select_candidates
+from .process import run_command
+from .workflow import create_run, execute_run, load_manifest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+def read_config(path):
+    config = json.loads(path.read_text(encoding="utf-8"))
+    def resolve(value):
+        p = Path(value).expanduser()
+        return (p if p.is_absolute() else path.parent/p).resolve()
+    config["miner"] = resolve(config["miner"])
+    config["runs"] = resolve(config["runs"])
+    config["policy"] = resolve(config.get("policy", "gemini-research-policy.toml"))
+    config["projects"] = {key: resolve(value) if value else None for key,value in config["projects"].items()}
+    if "all" in config["projects"] or not config["projects"]:
+        raise ValueError("'all' is reserved; configure individual project keys")
+    for key in config["projects"]:
+        if not key or not all(c.isalnum() or c in "-_" for c in key):
+            raise ValueError("Invalid project key")
+    config["codex_reserve"] = float(config.get("codex_reserve",40))
+    if not 0 <= config["codex_reserve"] <= 100:
+        raise ValueError("codex_reserve must be 0-100")
+    return config
+
+def mine(cfg, project, count=20):
+    keys = list(cfg["projects"]) if project == "all" else [project]
+    result = []
+    for key in keys:
+        if key not in cfg["projects"]:
+            raise ValueError(f"Unknown project: {key}")
+        raw = run_command([str(cfg["miner"]), "project", key, "ideas", "--json", "--limit", str(count)],
+                          "", ROOT, 45)
+        for item in json.loads(raw):
+            title = item["text"].strip()
+            if title:
+                result.append(Candidate(key,title,int(item.get("mentions",1)),
+                                        item.get("last_seen",""),tuple(item.get("locations",[]))))
+    return select_candidates(result,set(),len(result) or 1)
+
+def runs(cfg):
+    root = cfg["runs"]
+    return sorted((p for p in root.iterdir() if p.is_dir() and (p/"manifest.json").is_file()),
+                  key=lambda p:p.name, reverse=True) if root.exists() else []
+
+def completed_keys(cfg):
+    return {task["key"] for run in runs(cfg) for task in load_manifest(run)["tasks"]
+            if task["status"] in ("complete", "needs_review")}
+
+def find_run(cfg, key):
+    all_runs = runs(cfg)
+    if key == "latest" and all_runs:
+        return all_runs[0]
+    for run in all_runs:
+        if run.name == key:
+            return run
+    raise ValueError(f"No such run: {key}")
+
+def budget(args):
+    if args.until:
+        target_time = datetime.strptime(args.until,"%H:%M").time()
+        current = datetime.now()
+        end = datetime.combine(current.date(), target_time)
+        if end <= current:
+            end += timedelta(days=1)
+        return (end-current).total_seconds(), end.astimezone().isoformat(timespec="minutes")
+    seconds = parse_duration(args.duration or "2h")
+    return seconds, (datetime.now().astimezone()+timedelta(seconds=seconds)).isoformat(timespec="minutes")
+
+def show_candidates(items):
+    if not items:
+        print("No ideas. Add an unchecked item to the project's IDEAS.md or use --task.")
+    for item in items:
+        print(f"  {item.key}  [{item.project}] {item.text}")
+
+def preflight(cfg, stage, task):
+    if stage.agent != "codex":
+        return
+    raw = run_command([str(cfg["miner"]), "status", "--json"], "", ROOT, 30)
+    entry = next((a for a in json.loads(raw)["agents"] if a["name"] == "codex"),None)
+    if not entry or not entry["installed"]:
+        raise ValueError("Codex not installed/enabled in Sleepytoken")
+    left = [entry.get("left_percent"), entry.get("weekly_left_percent")]
+    readable = [float(x) for x in left if x is not None]
+    if not readable:
+        raise ValueError("Codex usage unknown; paused rather than spend reserved capacity")
+    if min(readable) <= cfg["codex_reserve"]:
+        raise ValueError(f"Codex is at/below the {cfg['codex_reserve']:g}% reserve")
+    if entry.get("blocked_until"):
+        blocked = datetime.fromisoformat(entry["blocked_until"])
+        if blocked > datetime.now().astimezone():
+            raise ValueError(f"Codex rate limited until {blocked.isoformat()}")
+    print(f"  Codex reported {min(readable):g}% left (reserve {cfg['codex_reserve']:g}%; estimate)",flush=True)
+
+def run_live(cfg, run, seconds):
+    cfg["runs"].mkdir(parents=True,exist_ok=True)
+    if not cfg["policy"].is_file():
+        raise ValueError("Gemini research policy missing; refusing to run")
+    for name in ("claude","gemini","codex","git"):
+        if not shutil.which(name):
+            raise ValueError(f"Required executable not on PATH: {name}")
+    with (cfg["runs"]/".active.lock").open("a+") as active:
+        fcntl.flock(active,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        keepawake = None
+        try:
+            if sys.platform == "darwin" and shutil.which("caffeinate"):
+                keepawake=subprocess.Popen(["caffeinate","-i","-w",str(os.getpid())])
+            def runner(stage,prompt,cwd,timeout):
+                model = cfg.get("models",{}).get(stage.agent)
+                return run_command(build_command(stage,cfg["policy"],model),prompt,cwd,timeout)
+            complete = execute_run(run, lambda project: cfg["projects"][project],
+                                   runner, time.monotonic()+seconds,
+                                   lambda stage,task: preflight(cfg,stage,task))
+        finally:
+            if keepawake and keepawake.poll() is None:
+                keepawake.terminate()
+                keepawake.wait()
+    print(f"Report: {run/'REPORT.md'}")
+    return 0 if complete else 2
+
+def add_budget(parser):
+    g=parser.add_mutually_exclusive_group()
+    g.add_argument("--for",dest="duration",help="Total time, e.g. 2h or 45m")
+    g.add_argument("--until",help="Local stop time HH:MM (next occurrence)")
+    g=parser.add_mutually_exclusive_group()
+    g.add_argument("--execute",action="store_true",help="Explicitly call paid/subscription agents")
+    g.add_argument("--dry-run",action="store_true",help="Preview only (default)")
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(prog="sleepycrew", description="Role-based project workflow using Sleepytoken ideas")
+    parser.add_argument("--version",action="version",version=__version__)
+    parser.add_argument("--config",type=Path,default=ROOT/"config.local.json")
+    sub=parser.add_subparsers(dest="command",required=True)
+    sub.add_parser("doctor",help="Check local dependencies and project sources")
+    p=sub.add_parser("ideas",help="Read ranked ideas without launching an agent")
+    p.add_argument("--project",default="all")
+    p.add_argument("--limit",type=int,default=20)
+    p=sub.add_parser("run",help="Preview or execute a new run")
+    p.add_argument("--project",default="all")
+    p.add_argument("--max-tasks",type=int,default=2)
+    g=p.add_mutually_exclusive_group()
+    g.add_argument("--task",help="Manually approved task (requires one project)")
+    g.add_argument("--idea",help="Stable idea ID from ideas")
+    p.add_argument("--repeat",action="store_true",help="Allow previously reviewed ideas")
+    add_budget(p)
+    p=sub.add_parser("resume",help="Resume an interrupted run")
+    p.add_argument("run_id",nargs="?",default="latest")
+    add_budget(p)
+    p=sub.add_parser("report",help="Show saved report")
+    p.add_argument("run_id",nargs="?",default="latest")
+    sub.add_parser("runs",help="List local run IDs")
+    args=parser.parse_args(argv)
+    try:
+        cfg=read_config(args.config.resolve())
+        if args.command == "doctor":
+            ok=True
+            for name,path in [(n,shutil.which(n)) for n in ("claude","gemini","codex","git")]+[
+                     ("Sleepytoken launcher",cfg["miner"] if cfg["miner"].is_file() and os.access(cfg["miner"],os.X_OK) else None),
+                     ("Gemini policy",cfg["policy"] if cfg["policy"].is_file() else None)]:
+                print(f"{name}: {path or 'MISSING'}")
+                ok=ok and bool(path)
+            for key,path in cfg["projects"].items():
+                valid=path is None or (path/".git").exists()
+                print(f"Project {key}: {path or 'standalone'} {'OK' if valid else 'MISSING'}")
+                ok=ok and valid
+            print("Live authentication and agent execution are not tested by doctor.")
+            return 0 if ok else 1
+        if args.command == "ideas":
+            if not 1 <= args.limit <= 100:
+                raise ValueError("--limit must be 1..100")
+            show_candidates(mine(cfg,args.project,args.limit)[:args.limit])
+            return 0
+        if args.command == "runs":
+            for run in runs(cfg):
+                print(run.name," ".join(t["status"] for t in load_manifest(run)["tasks"]))
+            return 0
+        if args.command == "report":
+            print((find_run(cfg,args.run_id)/"REPORT.md").read_text())
+            return 0
+        seconds,end=budget(args)
+        deadline=time.monotonic()+seconds
+        if args.command == "resume":
+            run=find_run(cfg,args.run_id)
+            state=load_manifest(run)
+            print(f"Resume {run.name} · deadline {end}")
+            for task in state["tasks"]:
+                print(f"  [{task['project']}] {task['status']} · " + ", ".join(k+":"+v["status"] for k,v in task["stages"].items()))
+            return run_live(cfg,run,max(0,deadline-time.monotonic())) if args.execute else 0
+        if not 1<=args.max_tasks<=6:
+            raise ValueError("--max-tasks must be 1..6")
+        if args.task is not None:
+            if args.project not in cfg["projects"] or not args.task.strip():
+                raise ValueError("--task needs a valid single project and nonempty text")
+            candidates=[Candidate(args.project,args.task.strip())]
+        else:
+            candidates=mine(cfg,args.project)
+        if args.idea:
+            candidates=[c for c in candidates if c.key==args.idea]
+            if not candidates:
+                raise ValueError("Idea not found in selected project")
+        selected=select_candidates(candidates,set() if args.repeat else completed_keys(cfg),args.max_tasks)
+        print(f"SleepyCrew {__version__} · {'LIVE' if args.execute else 'DRY RUN'} · deadline {end}")
+        print(" → ".join(f"{s.agent}:{s.name}" for s in STAGES))
+        show_candidates(selected)
+        if not selected:
+            return 0
+        if not args.execute:
+            print("No agents started. Add --execute to run.")
+            return 0
+        run=create_run(cfg["runs"],selected)
+        print(f"Run directory: {run}")
+        return run_live(cfg,run,max(0,deadline-time.monotonic()))
+    except (OSError,ValueError,RuntimeError,KeyError,BlockingIOError) as exc:
+        print(f"SleepyCrew: {exc}",file=sys.stderr)
+        return 1
+
+if __name__=="__main__":
+    raise SystemExit(main())
