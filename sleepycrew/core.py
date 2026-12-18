@@ -36,7 +36,7 @@ def workflow_stages(planning_provider="claude", review_provider="claude"):
     if planning_provider not in ("claude", "codex"):
         raise ValueError("planning_provider must be claude or codex")
     if review_provider not in ("claude", "freellmapi"):
-        raise ValueError("review_provider must be claude or opencode")
+        raise ValueError("review_provider must be claude or freellmapi")
     return (replace(STAGES[0], agent=planning_provider), *STAGES[1:3], replace(STAGES[3], agent=review_provider))
 
 def build_command(stage, policy: Path, model=None, reasoning=None):

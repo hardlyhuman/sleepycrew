@@ -22,5 +22,6 @@
     "implement": "medium"
   },
   "review_provider": "claude",
-  "freellmapi_review_projects": []
+  "freellmapi_review_projects": [],
+  "freellmapi_review_routes": ["nemotron-ultra", "kilo-auto-free"]
 }

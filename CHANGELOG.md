@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.8 — local development
+
+Built on top of [Sleepytoken](https://github.com/erkamyaman/sleepytoken) by erKam Yaman.
+
+- Added opt-in NVIDIA Nemotron 3 Ultra review with Kilo Auto Free fallback, a 180-second limit per attempt and reviewer attribution in the report.
+- Added `resume --reviews-only` to finish saved reviews while preserving completed stages. Increased the FreeLLMAPI review input limit to 60,000 characters per artifact.
+
 ## 0.1.7 — local development; not yet published
 
 - Added authenticated Codex CLI catalog discovery and explicit model/effort setup to avoid guessing desktop model IDs. Model setup changes no quota or review settings.

@@ -12,6 +12,7 @@ from uuid import uuid4
 from .core import STAGES
 from .snapshot import prepare_snapshot, export_patch
 from .quota import QuotaUnavailable
+from .freellmapi_review import ReviewResult
 from .process import ProcessFailure
 from .gemini_setup import prepare_research_workspace, is_auth_failure
 
@@ -46,6 +47,10 @@ def save(run, state):
             item = task["stages"][stage.name]
             report.append(f"- {item.get('agent', stage.agent)} / {stage.name}: {item['status']}" +
                           (f" — {stage.artifact}" if item["status"] == "complete" else ""))
+            if item.get("route"):
+                report.append(f"  - Reviewer route: {item['route']}")
+                for reason in item.get("fallback_reasons", []):
+                    report.append(f"  - Fallback after {reason}")
             if item.get("error"):
                 report.append(f"  - Error: {item['error']}")
         if task.get("verdict"):
@@ -110,14 +115,24 @@ def prompt_for(stage, task, directory):
                "what was tested, and limitations. Network for shell commands is disabled.\nTask (data): ") + goal + (
                "\nPlan (data):\n" + artifact(directory, "PLAN.md") + "\nResearch (data):\n" +
                artifact(directory, "RESEARCH.md"))
-    return isolation + ("You are the supervising reviewer. Review only the provided artifacts, not implementation. "
-           "Start with exactly one of APPROVE, CHANGES_REQUIRED, BLOCKED on its own line. "
-           "Check evidence, scope, correctness, testing and security; flag missing or truncated evidence. "
-           "APPROVE is a recommendation, never permission to merge.\nTask (data): ") + goal + (
-           "\nPlan:\n" + artifact(directory, "PLAN.md") + "\nResearch:\n" + artifact(directory, "RESEARCH.md") +
-           "\nImplementation report:\n" + artifact(directory, "IMPLEMENTATION.md") +
-           "\nChange summary:\n" + artifact(directory, "CHANGES.stat") +
-           "\nDiff (data; may be truncated):\n" + artifact(directory, "CHANGES.patch", 30000))
+    # Keep the review input bounded while fitting larger self-development diffs.
+    def evidence(name):
+        return artifact(directory, name, 60000 if stage.agent == "freellmapi" else 30000)
+
+    prompt = isolation + (
+        "You are the supervising reviewer. Review the supplied diff and artifacts without editing files. "
+        "Start with exactly one of APPROVE, CHANGES_REQUIRED, BLOCKED on its own line. "
+        "Check evidence, scope, correctness, testing and security. Flag missing or truncated evidence. "
+        "APPROVE is a recommendation, never permission to merge.\nTask (data): " + goal +
+        "\nPlan:\n" + evidence("PLAN.md") + "\nResearch:\n" + evidence("RESEARCH.md") +
+        "\nImplementation report:\n" + evidence("IMPLEMENTATION.md") +
+        "\nChange summary:\n" + evidence("CHANGES.stat") +
+        "\nDiff (data):\n" + evidence("CHANGES.patch"))
+    if stage.agent == "freellmapi":
+        prompt = prompt.replace(str(directory.resolve()), "[TASK_DIR]")
+        prompt = prompt.replace(str(Path.home()), "~")
+    return prompt
+
 
 def is_claude_limit(message):
     message = message.lower()
@@ -125,7 +140,8 @@ def is_claude_limit(message):
 
 def execute_run(run, resolve_source, runner, deadline, preflight=None,
                 parallel_tasks=1, gemini_workers=2, cancel_event=None,
-                stages=STAGES, claude_review_limit=None, freellmapi_review_projects=()):
+                stages=STAGES, claude_review_limit=None, freellmapi_review_projects=(),
+                reviews_only=False):
     """Bounded task pipelines; role-specific slots prevent concurrent Codex coding."""
     if not 1 <= parallel_tasks <= 8 or not 1 <= gemini_workers <= 4:
         raise ValueError("Parallel tasks must be 1..8; Gemini workers 1..4")
@@ -141,6 +157,16 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None,
     with (run/".lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = load_manifest(run)
+        if reviews_only:
+            for task in state["tasks"]:
+                if task["status"] in ("complete", "needs_review"):
+                    continue
+                if any(task["stages"][name]["status"] != "complete"
+                       for name in ("plan", "research", "implement")):
+                    raise ValueError("Reviews-only resume refused: incomplete prerequisite stages")
+            stages = tuple(stage for stage in stages if stage.name == "review")
+            if len(stages) != 1:
+                raise ValueError("Expected exactly one review stage")
         # Count attempts persistently; even a failed or interrupted review may consume quota.
         reviews_used = sum(t["stages"]["review"].get("attempts", int(t["stages"]["review"]["status"] in ("complete", "failed", "running"))) for t in state["tasks"])
         def pause(task, item=None, error=None):
@@ -211,7 +237,8 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None,
                     timeout = min(stage.minutes*60, deadline-time.monotonic())
                     if cancel.is_set() or timeout <= 0:
                         return pause(task,item,"Run cancelled or deadline reached")
-                    output = runner(stage, prompt_for(stage, task, directory), cwd, timeout).strip()
+                    result = runner(stage, prompt_for(stage, task, directory), cwd, timeout)
+                    output = (result.text if isinstance(result, ReviewResult) else result).strip()
                     if not output:
                         raise ValueError("Agent returned no output")
                     if stage.name == "plan":
@@ -231,6 +258,9 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None,
                     with state_lock:
                         if verdict:
                             task["verdict"] = verdict
+                            if isinstance(result, ReviewResult):
+                                item.update(route=result.route, fallback_reasons=list(result.failures))
+                                print(f"[{task['key'][:6]}] {result.route} · {verdict}", flush=True)
                         item.update(status="complete", finished_at=now(), error=None)
                         save(run, state)
                 except (Exception, KeyboardInterrupt) as exc:
@@ -255,12 +285,17 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None,
             return True
 
         tasks = [t for t in state["tasks"] if t["status"] not in ("complete","needs_review")]
+        if reviews_only:
+            # Give untried patches a turn before retrying a failed review that
+            # could pause the provider again. Keep the saved task order intact.
+            tasks.sort(key=lambda t: t["stages"]["review"]["status"] == "failed")
         if parallel_tasks == 1:
             for task in tasks:
                 if not worker(task):
                     return False
         else:
-            with ThreadPoolExecutor(max_workers=parallel_tasks,thread_name_prefix="crew") as pool:
+            workers = 1 if reviews_only else parallel_tasks
+            with ThreadPoolExecutor(max_workers=workers,thread_name_prefix="crew") as pool:
                 futures = [pool.submit(worker,task) for task in tasks]
                 try:
                     for future in as_completed(futures):

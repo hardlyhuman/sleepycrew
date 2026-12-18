@@ -1,6 +1,6 @@
 # SleepyCrew
 
-**Working name · v0.1.3 · local orchestration prototype**
+**Working name · v0.1.8 · local orchestration prototype**
 
 **Built on top of [Sleepytoken](https://github.com/erkamyaman/sleepytoken) by erKam Yaman.** See [upstream attribution](ACKNOWLEDGMENTS.md).
 
@@ -102,7 +102,15 @@ Set `claude_review_limit` to an integer such as `5` to cap Claude review attempt
 
 ### Optional FreeLLMAPI reviewer
 
-For projects whose patches you explicitly agree to send to FreeLLMAPI, configure `review_provider: freellmapi` and list the approved project keys in `freellmapi_review_projects`. This Mac adapter uses the local FreeLLMAPI gateway at `127.0.0.1:31415`, the Kilo Auto Free model alias, and a read-only lookup of the existing gateway credential; it never stores that credential in a run or tracked file. The reviewer sends one bounded direct request to the gateway, requiring the reported served model `kilo-auto/free`, without tools, plugins, skills, web search or MCP. Its response must meet the existing strict review verdict format. Review errors stop further FreeLLMAPI reviews for the current invocation; patches are retained. Projects outside the allowlist are deferred without contacting this provider. Do not enable free routes for confidential source code or secrets. A route labeled free is not a guaranteed unlimited allowance.
+Set `review_provider` to `freellmapi` and list only projects you approve in `freellmapi_review_projects`. Each listed route may receive the task, plan, research, implementation report, change summary and diff. Keep confidential material and secrets out of these projects. Unlisted projects stay deferred.
+
+Set `freellmapi_review_routes` to `["nemotron-ultra", "kilo-auto-free"]` to try NVIDIA Nemotron 3 Ultra (`nvidia/nemotron-3-ultra-550b-a55b`) first and Kilo Auto Free (`kilo-auto/free`) second. Omitting this setting keeps existing installations on Kilo alone. The macOS adapter reads the local FreeLLMAPI credential in read-only mode and contacts the gateway at `127.0.0.1:31415` without tools. It checks the returned route, model and verdict.
+
+Each route gets one attempt of up to 180 seconds per patch, subject to the remaining stage and run deadlines. A timeout, provider error or invalid reply can trigger fallback. Any valid verdict ends the review, including `CHANGES_REQUIRED` and `BLOCKED`. If all routes fail, SleepyCrew retains the patches and pauses further FreeLLMAPI reviews for that invocation. The report records the successful route and any fallback reason.
+
+FreeLLMAPI may impose shorter upstream timeouts. SleepyCrew streams Kilo responses so that generation can continue past the gateway's 60-second non-streaming limit. It requires a complete stream with a normal stop and a final `[DONE]` marker. First-byte and idle limits still apply.
+
+Use `./crew resume latest --reviews-only --for 2h` to preview the queue. Add `--execute` to run outstanding reviews without calling the planner, researcher or implementer. This mode requires all unfinished tasks to have completed those three stages. Completed reviews stay intact. Review verdicts never apply or publish patches.
 
 ### Recovering from Codex model-catalog errors
 
