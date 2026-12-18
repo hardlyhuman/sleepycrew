@@ -12,6 +12,7 @@ import time
 from . import __version__
 from .core import Candidate, STAGES, build_command, parse_duration, select_candidates
 from .process import run_command
+from .quota import read_live_weekly, enforce_weekly
 from .workflow import create_run, execute_run, load_manifest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,6 +34,10 @@ def read_config(path):
     config["codex_reserve"] = float(config.get("codex_reserve",40))
     if not 0 <= config["codex_reserve"] <= 100:
         raise ValueError("codex_reserve must be 0-100")
+    config["strict_weekly_quota"] = bool(config.get("strict_weekly_quota", False))
+    config["quota_buffer"] = float(config.get("quota_buffer", 10))
+    if not 0 <= config["quota_buffer"] <= 100 - config["codex_reserve"]:
+        raise ValueError("Invalid weekly quota buffer")
     return config
 
 def mine(cfg, project, count=20):
@@ -85,8 +90,16 @@ def show_candidates(items):
     for item in items:
         print(f"  {item.key}  [{item.project}] {item.text}")
 
+def check_weekly(cfg):
+    left = enforce_weekly(read_live_weekly(),cfg["codex_reserve"],cfg["quota_buffer"])
+    print(f"  Live weekly quota: {left:g}% left; buffered stop {cfg['codex_reserve']+cfg['quota_buffer']:g}%",flush=True)
+    return left
+
 def preflight(cfg, stage, task):
     if stage.agent != "codex":
+        return
+    if cfg["strict_weekly_quota"]:
+        check_weekly(cfg)
         return
     raw = run_command([str(cfg["miner"]), "status", "--json"], "", ROOT, 30)
     entry = next((a for a in json.loads(raw)["agents"] if a["name"] == "codex"),None)
@@ -119,7 +132,8 @@ def run_live(cfg, run, seconds):
                 keepawake=subprocess.Popen(["caffeinate","-i","-w",str(os.getpid())])
             def runner(stage,prompt,cwd,timeout):
                 model = cfg.get("models",{}).get(stage.agent)
-                return run_command(build_command(stage,cfg["policy"],model),prompt,cwd,timeout)
+                monitor = (lambda: check_weekly(cfg)) if stage.agent == "codex" and cfg["strict_weekly_quota"] else None
+                return run_command(build_command(stage,cfg["policy"],model),prompt,cwd,timeout,monitor=monitor)
             complete = execute_run(run, lambda project: cfg["projects"][project],
                                    runner, time.monotonic()+seconds,
                                    lambda stage,task: preflight(cfg,stage,task))
@@ -144,6 +158,7 @@ def main(argv=None):
     parser.add_argument("--config",type=Path,default=ROOT/"config.local.json")
     sub=parser.add_subparsers(dest="command",required=True)
     sub.add_parser("doctor",help="Check local dependencies and project sources")
+    sub.add_parser("quota",help="Read live Codex seven-day quota without inference")
     p=sub.add_parser("ideas",help="Read ranked ideas without launching an agent")
     p.add_argument("--project",default="all")
     p.add_argument("--limit",type=int,default=20)
@@ -164,6 +179,11 @@ def main(argv=None):
     args=parser.parse_args(argv)
     try:
         cfg=read_config(args.config.resolve())
+        if args.command == "quota":
+            left=read_live_weekly()
+            threshold=cfg["codex_reserve"]+cfg["quota_buffer"]
+            print(f"Weekly Codex remaining: {left:g}% · reserve {cfg['codex_reserve']:g}% · buffered stop {threshold:g}%")
+            return 0 if left>threshold else 2
         if args.command == "doctor":
             ok=True
             for name,path in [(n,shutil.which(n)) for n in ("claude","gemini","codex","git")]+[
@@ -213,6 +233,9 @@ def main(argv=None):
         selected=select_candidates(candidates,set() if args.repeat else completed_keys(cfg),args.max_tasks)
         print(f"SleepyCrew {__version__} · {'LIVE' if args.execute else 'DRY RUN'} · deadline {end}")
         print(" → ".join(f"{s.agent}:{s.name}" for s in STAGES))
+        if cfg["strict_weekly_quota"]:
+            print(f"Weekly guard: stop Codex at {cfg['codex_reserve']+cfg['quota_buffer']:g}% (requested reserve {cfg['codex_reserve']:g}%); fail closed if unavailable")
+
         show_candidates(selected)
         if not selected:
             return 0

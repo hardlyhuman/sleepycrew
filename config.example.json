@@ -7,5 +7,7 @@
     "example": "~/code/example",
     "personal": null
   },
-  "models": {}
+  "models": {},
+  "strict_weekly_quota": true,
+  "quota_buffer": 10
 }

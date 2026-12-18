@@ -67,3 +67,13 @@ The local test suite uses temporary Git repositories and a simulated agent runne
 - v1.0: public documentation, packaging/distribution, hardened isolation and threat model.
 
 Working name, license, upstream attribution and release branding should be finalized before publication. This repository has not been published.
+
+## Weekly-only usage guard and self-development
+
+In strict weekly mode, the orchestrator reads the live Codex account quota through the installed app-server protocol before implementation and polls while the Codex subprocess runs. The weekly window must explicitly report a seven-day duration and an unexpired reset timestamp. The local dogfood setup uses a 50% reserve plus a 10-point buffer (stop at 60% remaining). A failed or unknown quota read pauses coding; no fallback to stale logs. This is not a provider-enforced hard cap: telemetry latency, in-flight requests and simultaneous usage can still overshoot the observed threshold.
+
+    ./crew quota
+    ./crew run --project sleepycrew --max-tasks 6 --for 6h --dry-run
+    ./crew run --project sleepycrew --max-tasks 6 --for 6h --execute
+
+The self-development profile discovers ROADMAP.md tasks from the committed project checkout. Each task uses an independent snapshot of the same committed base; patches may need manual conflict resolution. Do not apply any patch or push before review.
