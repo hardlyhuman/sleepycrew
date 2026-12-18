@@ -7,6 +7,7 @@ from pathlib import Path
 from sleepycrew.core import Candidate
 from sleepycrew.workflow import create_run,execute_run,load_manifest
 from sleepycrew.quota import QuotaUnavailable
+from sleepycrew.process import ProcessFailure
 
 class ParallelTests(unittest.TestCase):
     def test_two_research_lanes_overlap_but_implementation_serializes(self):
@@ -49,3 +50,19 @@ class ParallelTests(unittest.TestCase):
                                          parallel_tasks=3,gemini_workers=2))
             self.assertEqual(calls,["implement"])
             self.assertTrue(all(t["stages"]["research"]["status"]=="complete" for t in load_manifest(run)["tasks"]))
+
+    def test_unavailable_codex_model_preserves_research_and_stops_coding(self):
+        with tempfile.TemporaryDirectory() as d:
+            run=create_run(Path(d),[Candidate("personal","Task A"),Candidate("personal","Task B")])
+            calls=[]
+            def runner(stage,prompt,cwd,timeout):
+                if stage.name=="plan":return "PUBLIC_RESEARCH_QUERY: public topic"
+                if stage.name=="research":return "Research"
+                calls.append(stage.name)
+                raise ProcessFailure('codex exited 1: {"code":"model_not_found","subreason":"model_not_in_accessible_catalog"}')
+            self.assertFalse(execute_run(run,lambda _:None,runner,time.monotonic()+15,
+                                         parallel_tasks=3,gemini_workers=2))
+            self.assertEqual(calls,["implement"])
+            tasks=load_manifest(run)["tasks"]
+            self.assertTrue(all(t["stages"]["research"]["status"]=="complete" for t in tasks))
+            self.assertTrue(any("model compatibility" in t["stages"]["implement"]["error"] for t in tasks))

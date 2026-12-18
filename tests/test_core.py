@@ -20,6 +20,11 @@ class CoreTests(unittest.TestCase):
         self.assertIn("workspace-write", commands["implement"])
         self.assertIn("sandbox_workspace_write.network_access=false", commands["implement"])
 
+    def test_explicit_codex_model_retains_config_isolation(self):
+        command=build_command(STAGES[2],Path("/tmp/policy.toml"),"configured-model")
+        self.assertIn("--ignore-user-config",command)
+        self.assertEqual(command[command.index("--model")+1],"configured-model")
+
     def test_ranked_selection_excludes_completed_and_deduplicates(self):
         a = Candidate("sealed", "A task", 4, "2026-12-18")
         b = Candidate("i-love-pets", "A task", 3, "2026-12-17")

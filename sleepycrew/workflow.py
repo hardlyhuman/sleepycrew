@@ -12,6 +12,7 @@ from uuid import uuid4
 from .core import STAGES
 from .snapshot import prepare_snapshot, export_patch
 from .quota import QuotaUnavailable
+from .process import ProcessFailure
 from .gemini_setup import prepare_research_workspace, is_auth_failure
 
 def now():
@@ -162,7 +163,7 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None,
                     if cancel.is_set() or deadline <= time.monotonic():
                         return pause(task)
                     if stage.agent == "codex" and codex_blocked.is_set():
-                        return pause(task,item,"Codex was stopped by the weekly quota guard; research retained")
+                        return pause(task,item,"Codex was stopped by a quota or model compatibility error; research retained")
                     with state_lock:
                         task["status"] = "running"
                         item.update(status="running", started_at=now(), error=None)
@@ -206,7 +207,9 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None,
                         item.update(status="complete", finished_at=now(), error=None)
                         save(run, state)
                 except (Exception, KeyboardInterrupt) as exc:
-                    if stage.agent == "codex" and isinstance(exc, QuotaUnavailable):
+                    if stage.agent == "codex" and (isinstance(exc, QuotaUnavailable) or
+                            (isinstance(exc, ProcessFailure) and any(code in str(exc) for code in
+                                ("model_not_found", "model_not_in_accessible_catalog")))):
                         codex_blocked.set()
                     if stage.agent == "gemini" and is_auth_failure(exc):
                         cancel.set()

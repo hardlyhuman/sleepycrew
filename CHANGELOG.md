@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 — local development; not yet published
+
+- Documented explicit Codex model selection under isolated configuration and prevented repeated coding attempts after a model-catalog rejection. Research and completed stage artifacts remain resumable.
+
 ## 0.1.3 — local development; not yet published
 
 - Added an Antigravity CLI adapter for Gemini subscription-based research after the legacy individual Gemini Code Assist authentication shutdown. Preserved resume and weekly quota settings, with scoped role permissions.
