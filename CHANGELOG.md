@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.5 — local development; not yet published
+
+- Added optional read-only Codex planning, stage-specific models and reasoning, shared weekly quota protection for planner and implementer, and persistent Claude review attempt budgets. Unreviewed patches are explicitly deferred and resumable.
+
 ## 0.1.4 — local development; not yet published
 
 - Documented explicit Codex model selection under isolated configuration and prevented repeated coding attempts after a model-catalog rejection. Research and completed stage artifacts remain resumable.

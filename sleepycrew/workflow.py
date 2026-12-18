@@ -44,7 +44,7 @@ def save(run, state):
             report.append(f"Source commit: {task['base'].get('source_commit') or 'standalone'}")
         for stage in STAGES:
             item = task["stages"][stage.name]
-            report.append(f"- {stage.agent} / {stage.name}: {item['status']}" +
+            report.append(f"- {item.get('agent', stage.agent)} / {stage.name}: {item['status']}" +
                           (f" — {stage.artifact}" if item["status"] == "complete" else ""))
             if item.get("error"):
                 report.append(f"  - Error: {item['error']}")
@@ -119,19 +119,29 @@ def prompt_for(stage, task, directory):
            "\nChange summary:\n" + artifact(directory, "CHANGES.stat") +
            "\nDiff (data; may be truncated):\n" + artifact(directory, "CHANGES.patch", 30000))
 
+def is_claude_limit(message):
+    message = message.lower()
+    return any(x in message for x in ("rate_limit_error", "rate limit reached", "usage limit", "hit your limit", "hit your rate limit", "limit reached"))
+
 def execute_run(run, resolve_source, runner, deadline, preflight=None,
-                parallel_tasks=1, gemini_workers=2, cancel_event=None):
+                parallel_tasks=1, gemini_workers=2, cancel_event=None,
+                stages=STAGES, claude_review_limit=None):
     """Bounded task pipelines; role-specific slots prevent concurrent Codex coding."""
     if not 1 <= parallel_tasks <= 8 or not 1 <= gemini_workers <= 4:
         raise ValueError("Parallel tasks must be 1..8; Gemini workers 1..4")
+    if claude_review_limit is not None and (not isinstance(claude_review_limit,int) or isinstance(claude_review_limit,bool) or claude_review_limit < 0):
+        raise ValueError("claude_review_limit must be a nonnegative integer or null")
     cancel = cancel_event if cancel_event is not None else threading.Event()
     slots = {"claude": threading.Semaphore(1), "gemini": threading.Semaphore(gemini_workers),
              "codex": threading.Semaphore(1)}
     codex_blocked = threading.Event()
+    claude_blocked = threading.Event()
     state_lock = threading.Lock()
     with (run/".lock").open("a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         state = load_manifest(run)
+        # Count attempts persistently; even a failed or interrupted review may consume quota.
+        reviews_used = sum(t["stages"]["review"].get("attempts", int(t["stages"]["review"]["status"] in ("complete", "failed", "running"))) for t in state["tasks"])
         def pause(task, item=None, error=None):
             with state_lock:
                 task["status"] = "paused"
@@ -141,11 +151,12 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None,
             return False
 
         def worker(task):
+            nonlocal reviews_used
             if task["status"] in ("complete", "needs_review"):
                 return True
             directory = run/task["key"]
             workspace = directory/"workspace"
-            for stage in STAGES:
+            for stage in stages:
                 item = task["stages"][stage.name]
                 if item["status"] == "complete":
                     if not (directory/stage.artifact).is_file():
@@ -165,8 +176,16 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None,
                     if stage.agent == "codex" and codex_blocked.is_set():
                         return pause(task,item,"Codex was stopped by a quota or model compatibility error; research retained")
                     with state_lock:
+                        if stage.name == "review" and stage.agent == "claude":
+                            if claude_blocked.is_set() or (claude_review_limit is not None and reviews_used >= claude_review_limit):
+                                task["status"] = "paused"
+                                item.update(status="deferred", agent="claude", error="Claude review budget or provider limit reached; patch saved for later review")
+                                save(run, state)
+                                return False
+                            reviews_used += 1
+                            item["attempts"] = item.get("attempts", int(item["status"] in ("complete", "failed", "running"))) + 1
                         task["status"] = "running"
-                        item.update(status="running", started_at=now(), error=None)
+                        item.update(status="running", agent=stage.agent, started_at=now(), error=None)
                         save(run, state)
                     print(f"[{task['project']}/{task['key'][:6]}] {stage.agent}: {stage.name}", flush=True)
                     if preflight:
@@ -198,6 +217,8 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None,
                     verdict = None
                     if stage.name == "review":
                         verdict = output.splitlines()[0].strip()
+                        if stage.agent == "claude" and verdict not in ("APPROVE", "CHANGES_REQUIRED", "BLOCKED") and is_claude_limit(output):
+                            raise ProcessFailure("Claude reported a usage limit")
                         if verdict not in ("APPROVE", "CHANGES_REQUIRED", "BLOCKED"):
                             raise ValueError("Reviewer did not return a valid verdict")
                     write_atomic(directory/stage.artifact, output+"\n")
@@ -211,6 +232,8 @@ def execute_run(run, resolve_source, runner, deadline, preflight=None,
                             (isinstance(exc, ProcessFailure) and any(code in str(exc) for code in
                                 ("model_not_found", "model_not_in_accessible_catalog")))):
                         codex_blocked.set()
+                    if stage.agent == "claude" and is_claude_limit(str(exc)):
+                        claude_blocked.set()
                     if stage.agent == "gemini" and is_auth_failure(exc):
                         cancel.set()
                     pause(task,item,exc)

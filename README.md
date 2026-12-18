@@ -93,3 +93,9 @@ Antigravity research uses an explicitly selected Gemini model (local default: `g
 ### Codex model selection
 
 Set `models.codex` in your local configuration to a model available to your authenticated Codex CLI account. SleepyCrew deliberately passes `--ignore-user-config` to isolate implementation settings, so a model configured globally in Codex is not automatically inherited. If the CLI reports `model_not_found` or `model_not_in_accessible_catalog`, further implementation calls are paused for the run while completed research is retained. Correct the model and resume the same run.
+
+### Low-Claude, Codex-led planning
+
+Set `planning_provider` to `codex` to use Codex for planning in a read-only task directory. Gemini remains the public-evidence researcher; Codex implements in a separate writable snapshot. Both Codex stages share one execution slot and the same weekly quota guard before and during inference. Select stage-specific model IDs with `models.codex_plan` and `models.codex_implement` (falling back to `models.codex`) and select effort using `codex_reasoning.plan` and `codex_reasoning.implement`. Model IDs and supported reasoning levels depend on your authenticated CLI catalog.
+
+Set `claude_review_limit` to an integer such as `5` to cap Claude review attempts, including failed attempts, across the saved run. The default `null` is unlimited. Once the cap is reached or a Claude usage-limit error is detected, further review attempts are deferred; completed implementation patches remain in the run directory, not merged or approved. To review more patches later, explicitly increase the cap and resume. A call cap is not a measured provider quota guarantee.

@@ -11,7 +11,7 @@ import time
 import threading
 
 from . import __version__
-from .core import Candidate, STAGES, build_command, parse_duration, select_candidates
+from .core import Candidate, STAGES, build_command, parse_duration, select_candidates, workflow_stages
 from .process import run_command, ProcessFailure
 from .quota import read_live_weekly, enforce_weekly
 from .gemini_setup import auth_method,require_auth,prepare_research_workspace
@@ -37,6 +37,14 @@ def read_config(path):
     config["research_provider"] = config.get("research_provider","gemini")
     if config["research_provider"] not in ("gemini","agy"):
         raise ValueError("research_provider must be gemini or agy")
+    config["planning_provider"] = config.get("planning_provider", "claude")
+    workflow_stages(config["planning_provider"])
+    limit = config.get("claude_review_limit")
+    if limit is not None and (not isinstance(limit,int) or isinstance(limit,bool) or limit < 0):
+        raise ValueError("claude_review_limit must be a nonnegative integer or null")
+    for effort in config.get("codex_reasoning", {}).values():
+        if effort not in ("minimal", "low", "medium", "high", "xhigh"):
+            raise ValueError("Unsupported Codex reasoning setting")
     config["codex_reserve"] = float(config.get("codex_reserve",40))
     if not 0 <= config["codex_reserve"] <= 100:
         raise ValueError("codex_reserve must be 0-100")
@@ -148,7 +156,9 @@ def run_live(cfg, run, seconds):
                 keepawake=subprocess.Popen(["caffeinate","-i","-w",str(os.getpid())])
             cancel = threading.Event()
             def runner(stage,prompt,cwd,timeout):
-                model = cfg.get("models",{}).get(stage.agent)
+                models = cfg.get("models",{})
+                model = models.get(f"{stage.agent}_{stage.name}", models.get(stage.agent))
+                reasoning = cfg.get("codex_reasoning",{}).get(stage.name) if stage.agent=="codex" else None
                 last_quota = time.monotonic()
                 def monitor():
                     nonlocal last_quota
@@ -162,18 +172,32 @@ def run_live(cfg, run, seconds):
                     command=build_agy_command(agy_path(),cfg.get("models",{}).get("agy","gemini-4-neon-xhigh"))
                     raw=run_command(command,agy_prompt(prompt),cwd,timeout,env=research_env(),monitor=monitor,poll_interval=2)
                     return parse_agy_result(raw)
-                return run_command(build_command(stage,cfg["policy"],model),prompt,cwd,timeout,monitor=monitor,poll_interval=2)
+                return run_command(build_command(stage,cfg["policy"],model,reasoning),prompt,cwd,timeout,monitor=monitor,poll_interval=2)
             complete = execute_run(run, lambda project: cfg["projects"][project],
                                    runner, time.monotonic()+seconds,
                                    lambda stage,task: preflight(cfg,stage,task),
                                    parallel_tasks=cfg["parallel_tasks"],gemini_workers=cfg["gemini_workers"],
-                                   cancel_event=cancel)
+                                   cancel_event=cancel, stages=workflow_stages(cfg["planning_provider"]),
+                                   claude_review_limit=cfg.get("claude_review_limit"))
         finally:
             if keepawake and keepawake.poll() is None:
                 keepawake.terminate()
                 keepawake.wait()
     print(f"Report: {run/'REPORT.md'}")
     return 0 if complete else 2
+
+def show_routing(cfg):
+    stages = workflow_stages(cfg["planning_provider"])
+    print(" → ".join(f"{s.agent}:{s.name}" for s in stages))
+    for stage in stages:
+        if stage.agent == "codex":
+            model=cfg.get("models",{}).get(f"codex_{stage.name}",cfg.get("models",{}).get("codex","CLI default"))
+            effort=cfg.get("codex_reasoning",{}).get(stage.name,"default")
+            print(f"  Codex {stage.name}: {model} · reasoning {effort}")
+    if cfg.get("claude_review_limit") is not None:
+        print(f"Claude review budget: {cfg['claude_review_limit']} attempts total per run (unreviewed patches retained)")
+    if cfg["strict_weekly_quota"]:
+        print(f"Weekly guard: stop all Codex stages at {cfg['codex_reserve']+cfg['quota_buffer']:g}% remaining; fail closed if unavailable")
 
 def add_budget(parser):
     g=parser.add_mutually_exclusive_group()
@@ -267,6 +291,7 @@ def main(argv=None):
             run=find_run(cfg,args.run_id)
             state=load_manifest(run)
             print(f"Resume {run.name} · deadline {end}")
+            show_routing(cfg)
             for task in state["tasks"]:
                 print(f"  [{task['project']}] {task['status']} · " + ", ".join(k+":"+v["status"] for k,v in task["stages"].items()))
             return run_live(cfg,run,max(0,deadline-time.monotonic())) if args.execute else 0
@@ -284,9 +309,7 @@ def main(argv=None):
                 raise ValueError("Idea not found in selected project")
         selected=select_candidates(candidates,set() if args.repeat else completed_keys(cfg),args.max_tasks)
         print(f"SleepyCrew {__version__} · {'LIVE' if args.execute else 'DRY RUN'} · deadline {end}")
-        print(" → ".join(f"{s.agent}:{s.name}" for s in STAGES))
-        if cfg["strict_weekly_quota"]:
-            print(f"Weekly guard: stop Codex at {cfg['codex_reserve']+cfg['quota_buffer']:g}% (requested reserve {cfg['codex_reserve']:g}%); fail closed if unavailable")
+        show_routing(cfg)
 
         print(f"Pipeline: {cfg['parallel_tasks']} task slots · Claude 1 · Gemini via {cfg['research_provider']} {cfg['gemini_workers']} · Codex 1")
         show_candidates(selected)

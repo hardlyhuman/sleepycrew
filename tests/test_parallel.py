@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sleepycrew.core import Candidate
+from sleepycrew.core import Candidate, workflow_stages
 from sleepycrew.workflow import create_run,execute_run,load_manifest
 from sleepycrew.quota import QuotaUnavailable
 from sleepycrew.process import ProcessFailure
@@ -66,3 +66,45 @@ class ParallelTests(unittest.TestCase):
             tasks=load_manifest(run)["tasks"]
             self.assertTrue(all(t["stages"]["research"]["status"]=="complete" for t in tasks))
             self.assertTrue(any("model compatibility" in t["stages"]["implement"]["error"] for t in tasks))
+
+    def test_codex_planning_uses_same_guard_and_review_cap_persists(self):
+        with tempfile.TemporaryDirectory() as d:
+            run=create_run(Path(d),[Candidate("personal","Task A"),Candidate("personal","Task B")])
+            calls=[]
+            guarded=[]
+            def preflight(stage,task):
+                if stage.agent=="codex": guarded.append(stage.name)
+            def runner(stage,prompt,cwd,timeout):
+                calls.append((stage.agent,stage.name))
+                if stage.name=="plan":return "PUBLIC_RESEARCH_QUERY: public topic"
+                if stage.name=="research":return "Research"
+                if stage.name=="implement":
+                    (cwd/"work.txt").write_text("result")
+                    return "Implementation"
+                return "APPROVE\nReview"
+            options=dict(parallel_tasks=3,gemini_workers=2,stages=workflow_stages("codex"),preflight=preflight)
+            self.assertFalse(execute_run(run,lambda _:None,runner,time.monotonic()+15,claude_review_limit=1,**options))
+            self.assertEqual(guarded.count("plan"),2)
+            self.assertEqual(guarded.count("implement"),2)
+            self.assertEqual(calls.count(("claude","review")),1)
+            tasks=load_manifest(run)["tasks"]
+            self.assertTrue(all(t["stages"]["implement"]["status"]=="complete" for t in tasks))
+            self.assertEqual(sorted(t["stages"]["review"]["status"] for t in tasks),["complete","deferred"])
+            self.assertFalse(execute_run(run,lambda _:None,runner,time.monotonic()+15,claude_review_limit=1,**options))
+            self.assertTrue(execute_run(run,lambda _:None,runner,time.monotonic()+15,claude_review_limit=2,**options))
+            self.assertEqual(calls.count(("claude","review")),2)
+            self.assertEqual(calls.count(("codex","implement")),2)
+
+    def test_claude_provider_limit_defers_other_reviews(self):
+        with tempfile.TemporaryDirectory() as d:
+            run=create_run(Path(d),[Candidate("personal","Task A"),Candidate("personal","Task B")])
+            calls=[]
+            def runner(stage,prompt,cwd,timeout):
+                if stage.name=="plan":return "PUBLIC_RESEARCH_QUERY: public topic"
+                if stage.name=="research":return "Research"
+                if stage.name=="implement":return "Implemented"
+                calls.append(stage.name)
+                raise ProcessFailure("Claude usage limit reached")
+            self.assertFalse(execute_run(run,lambda _:None,runner,time.monotonic()+15,parallel_tasks=3,stages=workflow_stages("codex"),claude_review_limit=5))
+            self.assertEqual(calls,["review"])
+            self.assertTrue(all(t["stages"]["implement"]["status"]=="complete" for t in load_manifest(run)["tasks"]))

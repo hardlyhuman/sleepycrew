@@ -14,5 +14,11 @@
   "quota_buffer": 10,
   "parallel_tasks": 4,
   "gemini_workers": 2,
-  "research_provider": "agy"
+  "research_provider": "agy",
+  "planning_provider": "claude",
+  "claude_review_limit": null,
+  "codex_reasoning": {
+    "plan": "high",
+    "implement": "medium"
+  }
 }

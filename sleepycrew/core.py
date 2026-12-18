@@ -1,4 +1,4 @@
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -32,7 +32,12 @@ STAGES = (
     Stage("review", "claude", 8, "REVIEW.md"),
 )
 
-def build_command(stage, policy: Path, model=None):
+def workflow_stages(planning_provider="claude"):
+    if planning_provider not in ("claude", "codex"):
+        raise ValueError("planning_provider must be claude or codex")
+    return (replace(STAGES[0], agent=planning_provider), *STAGES[1:])
+
+def build_command(stage, policy: Path, model=None, reasoning=None):
     if stage.agent == "claude":
         result = ["claude", "--restricted", "--strict-mcp-config", "--mcp-config",
                   '{"mcpServers":{}}', "--disable-slash-commands", "--tools", "",
@@ -49,10 +54,13 @@ def build_command(stage, policy: Path, model=None):
         return result
     if stage.agent == "codex":
         result = ["codex", "--ask-for-approval", "never", "exec", "--ignore-user-config",
-                  "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.network_access=false",
+                  "--sandbox", "read-only" if stage.name == "plan" else "workspace-write",
+                  "-c", "sandbox_workspace_write.network_access=false",
                   "--skip-git-repo-check", "--color", "never"]
         if model:
             result += ["--model", model]
+        if reasoning:
+            result += ["-c", f"model_reasoning_effort={reasoning}"]
         return result + ["-"]
     raise ValueError("unknown agent")
 
