@@ -1,0 +1,7 @@
+include LICENSE.sleepytoken ACKNOWLEDGMENTS.md CHANGELOG.md ROADMAP.md
+include crew config.example.json task-metadata.schema.json gemini-research-policy.toml
+include docs/THREAT_MODEL.md docs/TASKS.md scripts/verify.py scripts/offline/sitecustomize.py
+recursive-include tests *.py *.md
+prune runs
+exclude config.local.json
+global-exclude *.py[cod]

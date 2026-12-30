@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0 · 2026-12-30
+
+Built on top of [Sleepytoken](https://github.com/erkamyaman/sleepytoken) by Erkam Yaman. The full [upstream MIT notice](LICENSE.sleepytoken) ships in the source and wheel.
+
+- Added a native Sleepytoken source, setup wizard, provider diagnostics, approved queue and validated priorities and dependencies.
+- Added research-only runs, structured evidence checks, a provider adapter contract and an optional single revision after Claude review.
+- Added HTML reports, local event replay, temporary-index patch inspection, an offline demo and benchmarks.
+- Added the threat model, regression tests, packaged research policy and macOS/Linux distribution checks.
+- Hardened review verdicts and public-query parsing. HTML reports use a hashed stylesheet and suppress referrers.
+
 ## 0.1.8 — local development
 
 Built on top of [Sleepytoken](https://github.com/erkamyaman/sleepytoken) by erKam Yaman.

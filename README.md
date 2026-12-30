@@ -1,117 +1,130 @@
 # SleepyCrew
 
-**Working name · v0.1.8 · local orchestration prototype**
+**Built on top of [Sleepytoken](https://github.com/erkamyaman/sleepytoken) by Erkam Yaman.** [Upstream credit](ACKNOWLEDGMENTS.md) · [Sleepytoken MIT notice](LICENSE.sleepytoken) · [Security checklist](docs/THREAT_MODEL.md#security-checklist)
 
-**Built on top of [Sleepytoken](https://github.com/erkamyaman/sleepytoken) by erKam Yaman.** See [upstream attribution](ACKNOWLEDGMENTS.md).
+SleepyCrew takes ideas from Sleepytoken or a queue you approve, then coordinates your local AI CLIs. It saves the plan, research, proposed changes and review for each task. You decide which patches to integrate. The CLI never pushes or merges a patch.
 
-Use surplus agent subscription capacity as a role-based research and engineering team instead of a pool of interchangeable coding agents. SleepyCrew consumes the structured idea feed from [Sleepytoken](https://github.com/erkamyaman/sleepytoken) v1.1.0, then runs each selected task through fixed roles. It is a separate tool, not a fork or a modification of Sleepytoken.
+## Try it offline
 
-| Stage | Agent | Role | Local handoff |
-|---|---|---|---|
-| Plan | Claude Code | Refine the task into acceptance criteria and a public research question | PLAN.md |
-| Research | Gemini via Antigravity CLI (or legacy Gemini CLI) | Public-source research in sandboxed plan mode | RESEARCH.md |
-| Implement | Codex CLI | Coding/content, local tests in a committed-tree snapshot | IMPLEMENTATION.md, CHANGES.patch |
-| Review | Claude Code | Review evidence, tests, and patch; recommend a verdict | REVIEW.md |
+Use macOS or Linux with Git and Python 3.9 or later. The demo uses a temporary Git repository and simulated providers. It needs no model accounts, project configuration or network connection.
 
-## Quick start (local setup)
+```sh
+git clone https://github.com/hardlyhuman/sleepycrew.git
+cd sleepycrew
+./crew demo
+```
 
-A working local config is already present on this Mac. Its absolute repository paths are ignored by Git.
+Open the printed report and inspect the greeting change in the task directory. Run an offline benchmark in a new output directory to compare serial and parallel execution, stage latency and cancellation.
 
-    ./crew doctor
-    ./crew ideas
-    ./crew run --project i-love-pets --dry-run
-    ./crew run --project i-love-pets --max-tasks 1 --for 2h --execute
-    ./crew report
-    ./crew runs
-    ./crew resume latest --for 1h --execute
+```sh
+./crew benchmark --tasks 8 --repetitions 3 --output-dir runs/benchmark-example
+```
 
-For an explicit manually chosen task:
+## Run a project
 
-    ./crew run --project sealed --task "Draft a synthetic-data regression test for indirect prompt injection" --for 2h --execute
+Install [Sleepytoken](https://github.com/erkamyaman/sleepytoken#readme) separately for idea discovery. The native adapter targets Sleepytoken v1.1.0. Install and sign in to the providers you choose.
 
-For tonight across all projects:
+| Stage | Provider | Saved output |
+| --- | --- | --- |
+| Plan | Claude Code or read-only Codex | PLAN.md with a public research question |
+| Research | Gemini via Antigravity or the supported Gemini CLI | RESEARCH.md with an evidence register |
+| Implement | Codex in a snapshot of committed HEAD | IMPLEMENTATION.md, CHANGES.patch and CHANGES.stat |
+| Review | Claude Code or approved FreeLLMAPI routes | REVIEW.md and a verdict |
 
-    ./crew run --project all --until 07:30 --execute
+Run `./crew setup --preview` to check settings without saving. Run `./crew setup` to save a private configuration. You can also copy [config.example.json](config.example.json) to `config.local.json` and set the repository paths in both `projects` and `sleepytoken.project_map`. Relative paths start at the config file's parent directory.
 
-Do **not** start that command in the morning unless you intend it to run until the following morning. Keep the Mac plugged in and lid open; the live runner uses caffeinate while running. The default is dry-run, and agent calls require explicit --execute. Nothing is scheduled automatically.
+```sh
+./crew doctor
+./crew ideas --project example
+./crew run --project example --max-tasks 2 --for 2h --dry-run
+./crew quota
+```
 
-## Source onboarding
+Check the preview, provider access and [threat model](docs/THREAT_MODEL.md) before live execution. The doctor checks local versions, help flags and authentication indicators. A successful check cannot guarantee model access. The examples below use your configured accounts and can consume quota.
 
-Sleepytoken's project launchers must support `project PROJECT ideas --json --limit N` and `status --json`. Copy config.example.json to config.local.json and edit the launcher path, policy path, run location and project roots. A null project root means a standalone local workspace. Existing user-approved inboxes and repository notes are mined by Sleepytoken; no additional session history is imported. Native Sleepytoken workers for Gemini and Claude are disabled in the personal configuration to avoid bypassing role routing.
+```sh
+./crew run --project example --max-tasks 2 --for 2h --execute
+./crew resume latest --for 1h --execute
+```
 
-Tasks are ranked by Sleepytoken idea mentions and recency; Claude supervises planning and review, not implementation. Use --idea ID to pick a specific stable ID shown by `ideas`, --task for a standalone approved idea, and --repeat to intentionally redo a completed/reviewed idea. Native Sleepytoken pins are not imported by this first version; use its Markdown inboxes or --task.
+The run deadline is an upper bound. Work stops when the selected tasks finish, an error pauses a stage, or the deadline expires. `--until 07:30` means the next occurrence in local time. On macOS, SleepyCrew uses caffeinate when available. Keep the laptop awake.
 
-## Isolation and review
+## Plan the work
 
-- No agent is launched during idea discovery, doctor, or dry-run.
-- Claude receives bounded prompt content and has no built-in tools or configured MCP servers. Gemini receives one public-research query, not repository files; plan mode, sandbox, disabled extensions and a deny-by-default policy limit its tools to public search/fetch. Codex is the only implementation stage; it uses workspace-write with shell network disabled and no user config, but retains authentication and applicable managed policies.
-- The tool creates a Git snapshot from the configured repository's committed HEAD (not dirty local changes) using `git archive`, rejects symlink/submodule-like archive members, and does not set a Git remote. Patch export refuses a replaced or changed local Git config. No source repo files, branch or remote are touched by the orchestrator.
-- Claude's review has a machine-readable first-line verdict: APPROVE / CHANGES_REQUIRED / BLOCKED. Even APPROVE does not apply a patch, commit to the source, or merge anything. Check the recorded source commit, full patch and test output before manually integrating it.
-- Research and task prompts are sent to the selected model providers, and Claude receives a bounded diff for review. A generic public query generated by a model is **not** guaranteed declassification. Do not put employer-confidential material, secrets, credentials, production data, or real sensitive examples into an approved task. The CLI flags and policy are defense-in-depth, not a formally verified information-flow boundary. Provider CLI behavior, managed settings, hooks and sandbox availability must be verified before unattended use.
-- Gemini and Claude usage is not currently metered by this orchestrator. A limit or nonzero exit pauses the task. The Codex usage gate uses Sleepytoken's reported percentage before implementation (40% reserve by default); this is an estimate, not a hard live usage cap. Check that subscription overage/API billing is disabled yourself.
-- Per-stage budgets: Claude planning 8m, Gemini research 35m, Codex implementation 45m, Claude review 8m. A global deadline bounds subprocess calls; local snapshot/cleanup overhead may extend it slightly. Process groups are terminated on timeout or interrupt. A task's successful stage artifacts are saved atomically and resume skips completed stages. Concurrent live runs in the same runs directory are blocked. Review verdicts needing changes are preserved for manual follow-up rather than an automatic revision loop.
+- **Research only.** Add `--workflow research-only` to skip implementation. Your configured planner and reviewer still run. A Codex planner uses read-only access and the same quota guard. Resume preserves the saved mode. A research approval leaves the full implementation eligible.
+- **One task.** Use `./crew run --project example --task "Add a parser regression test" --dry-run` or select a mined ID with `--idea`.
+- **Queue.** Approve tasks with the commands below. The queue is stored under the configured runs directory. A preview never runs a provider. Completed reviews are skipped. Removing a task keeps its history and prevents its queued run from resuming until you approve it again.
+- **Priority and dependencies.** Follow the [migration guide](docs/TASKS.md) to add a JSON file alongside existing Markdown ideas. Approval satisfies a scheduling dependency. It never puts the first task’s patch into the next task’s snapshot.
 
-## Development
+```sh
+./crew queue add --project example "Test the empty input case"
+./crew queue list --project example
+./crew run --queue --project example --max-tasks 1 --dry-run
+# Replace TASK_ID with the ID printed by queue list.
+./crew queue remove --project example TASK_ID
+```
 
-Requires Python 3.9+, Git, compatible Sleepytoken/Claude/Gemini/Codex CLIs, and their authenticated accounts for live runs. No Python third-party packages.
+The native adapter reads up to 100 ideas from the shared feed and skips unmapped repositories. Map the paths exactly as Sleepytoken reports them. `sleepytoken.unassigned_project` can route ideas without a repository to a standalone project with a null root. A legacy project launcher can instead be configured with `miner`. It must support `project PROJECT ideas --json --limit N` and `status --json`. Configure one source at a time.
 
-    python3 -m unittest discover -s tests -v
-    python3 -m compileall -q sleepycrew
-    ./crew doctor
+## Inspect the results
 
-The local test suite uses temporary Git repositories and a simulated agent runner for the full pipeline, including research-stage failure/resume and patch export. Real external CLI calls are not part of these tests; verify a single low-risk live task locally before using this unattended.
+```sh
+./crew runs
+./crew report latest
+./crew report latest --html
+./crew report latest --replay
+./crew inspect-patch latest --json
+```
 
-## Roadmap toward release
+The HTML report is local and uses no remote assets. Its links point to saved artifacts. Replay reads the append-only event log and reports incomplete records. Older runs can render from their manifest without an event log. Treat reports, logs, workspaces and patches as private.
 
-- v0.2: explicit task routing (research-only/implementation-only), configurable role policies, durable queue and resume after quota reset.
-- v0.3: reviewer-directed revision loops with bounded retries, source/claim verification, quota-aware scheduling and dashboards.
-- v0.4: configurable project adapters, richer morning report, reproducible CI and security review.
-- v1.0: public documentation, packaging/distribution, hardened isolation and threat model.
+Inspection checks paths and statistics and runs Git’s patch check in a temporary index against the recorded base. For an individual file, use `./crew inspect-patch change.patch --repo /path/to/repo --base FULL_COMMIT_SHA`. Review the full diff and test it in a disposable checkout before integration. A clean patch check only establishes applicability to that base.
 
-Working name, license, upstream attribution and release branding should be finalized before publication. This repository has not been published.
+The reviewer must return `APPROVE`, `CHANGES_REQUIRED` or `BLOCKED` on the first line. Even an approved patch can contain errors. Use `./crew resume latest --reviews-only --for 2h --execute` to complete unfinished reviews when earlier stages have finished.
 
-## Weekly-only usage guard and self-development
+## Providers and limits
 
-In strict weekly mode, the orchestrator reads the live Codex account quota through the installed app-server protocol before implementation and polls while the Codex subprocess runs. The weekly window must explicitly report a seven-day duration and an unexpired reset timestamp. The local dogfood setup uses a 50% reserve and zero additional buffer (stop at 50% remaining). A failed or unknown quota read pauses coding; no fallback to stale logs. This is not a provider-enforced hard cap: telemetry latency, in-flight requests and simultaneous usage can still overshoot the observed threshold.
-
-    ./crew quota
-    ./crew run --project sleepycrew --max-tasks 18 --for 6h --dry-run
-    ./crew run --project sleepycrew --max-tasks 18 --for 6h --execute
-
-The self-development profile discovers ROADMAP.md tasks from the committed project checkout. Each task uses an independent snapshot of the same committed base; patches may need manual conflict resolution. Do not apply any patch or push before review.
-
-## Pipelined execution
-
-The local dogfood setup allows six tasks in flight, one Claude supervisor/reviewer at a time, two concurrent Gemini research calls, and exactly one Codex implementer. Up to 20 tasks may be selected; completed yield depends on stage runtime and quotas. When the weekly guard closes Codex, research can continue and implementation pauses. Separate task patches use the same base; inspect and integrate them manually in dependency order.
-
-## Gemini research provider authentication
-
-Google's discontinued individual Gemini CLI authentication is replaced by Antigravity CLI. Configure `research_provider: agy` and install the official CLI from https://antigravity.google/docs/getting-started/. Run `agy login` or `./crew login-gemini` and use the intended Google subscription. The legacy Gemini CLI adapter remains available for explicitly supported authentication methods. `./crew doctor` detects a configured auth method without sending an inference request. Resume the existing run with `./crew resume latest --for 6h --execute`. SleepyCrew uses a fresh isolated research directory for each Gemini call, trusts only that workspace for the session, disables its local hooks and skills, and preserves plan mode, sandbox and the deny-by-default research policy. Missing auth fails before planning; a Gemini auth failure pauses active pipelines.
-
-Antigravity research uses an explicitly selected Gemini model (local default: `gemini-4-neon-xhigh`; see `agy models` for entitlement), isolated task cwd, plan mode, sandbox, and session permission rules denying shell commands, file reads/writes, MCP and browser execution. Account login is required and API-key environment variables are removed for the subprocess. Only vetted research domains are auto-approved. Provider tool rules and global plugins are defense-in-depth, not a formal sandbox; verify live behavior before unattended use.
-
-### Codex model selection
-
-Set `models.codex` in your local configuration to a model available to your authenticated Codex CLI account. SleepyCrew deliberately passes `--ignore-user-config` to isolate implementation settings, so a model configured globally in Codex is not automatically inherited. If the CLI reports `model_not_found` or `model_not_in_accessible_catalog`, further implementation calls are paused for the run while completed research is retained. Correct the model and resume the same run.
-
-### Low-Claude, Codex-led planning
-
-Set `planning_provider` to `codex` to use Codex for planning in a read-only task directory. Gemini remains the public-evidence researcher; Codex implements in a separate writable snapshot. Both Codex stages share one execution slot and the same weekly quota guard before and during inference. Select stage-specific model IDs with `models.codex_plan` and `models.codex_implement` (falling back to `models.codex`) and select effort using `codex_reasoning.plan` and `codex_reasoning.implement`. Model IDs and supported reasoning levels depend on your authenticated CLI catalog.
-
-Set `claude_review_limit` to an integer such as `5` to cap Claude review attempts, including failed attempts, across the saved run. The default `null` is unlimited. Once the cap is reached or a Claude usage-limit error is detected, further review attempts are deferred; completed implementation patches remain in the run directory, not merged or approved. To review more patches later, explicitly increase the cap and resume. A call cap is not a measured provider quota guarantee.
+- The example config stops all Codex stages at **50% weekly quota remaining**. The threshold is `codex_reserve + quota_buffer`. Strict mode checks the live seven-day window before starting and during long calls, and pauses when usage is unavailable. In-flight requests and other activity can reduce the remaining allowance after a check.
+- `./crew models` reads the authenticated Codex catalog. `./crew models --configure` writes supported model IDs and reasoning levels. Set `planning_provider` to `codex` for Codex planning. Use `models.codex_plan`, `models.codex_implement` and `codex_reasoning` to select each stage separately.
+- Use `research_provider` set to `agy` for [Antigravity](https://antigravity.google/docs/getting-started/) and run `./crew login-gemini` if required. The legacy `gemini` adapter requires a supported authentication method. Only the extracted public query goes to research. Inspect the task for sensitive details before starting.
+- The planner, implementer and reviewer can receive project data. The configured providers run under your account. A snapshot isolates edits from your source checkout, but it does not isolate the host or its credentials.
+- `parallel_tasks` bounds simultaneous tasks. Gemini has a configurable worker count. Codex stages share one slot. Claude review attempts, including failures, count toward `claude_review_limit` when configured.
+- `auto_revision` defaults to false. In a full workflow with Claude review, enabling it permits one Codex correction after `CHANGES_REQUIRED` and one final Claude review. A quota preflight and remaining review budget are required. Interrupted dispatches count as spent. Inspect `REVISED.patch`, `REVISION.md` and `FINAL_REVIEW.md` alongside the original files.
 
 ### Optional FreeLLMAPI reviewer
 
-Set `review_provider` to `freellmapi` and list only projects you approve in `freellmapi_review_projects`. Each listed route may receive the task, plan, research, implementation report, change summary and diff. Keep confidential material and secrets out of these projects. Unlisted projects stay deferred.
+On macOS, set `review_provider` to `freellmapi`. Add only approved project keys to `freellmapi_review_projects`. Every configured route may receive the task, plan, research, implementation report, change summary and diff. Avoid confidential projects. The adapter reads the existing local gateway credential and contacts `127.0.0.1:31415` without tools.
 
-Set `freellmapi_review_routes` to `["nemotron-ultra", "kilo-auto-free"]` to try NVIDIA Nemotron 3 Ultra (`nvidia/nemotron-3-ultra-550b-a55b`) first and Kilo Auto Free (`kilo-auto/free`) second. Omitting this setting keeps existing installations on Kilo alone. The macOS adapter reads the local FreeLLMAPI credential in read-only mode and contacts the gateway at `127.0.0.1:31415` without tools. It checks the returned route, model and verdict.
+Set `freellmapi_review_routes` to `["nemotron-ultra", "kilo-auto-free"]` for NVIDIA Nemotron 3 Ultra followed by Kilo Auto Free. Older configurations without this field retain Kilo alone. Each route gets up to 180 seconds within the remaining deadline. Kilo responses stream to accommodate longer generations. Upstream first-byte and idle timeouts still apply. A timeout, invalid response or provider error can trigger fallback. Every valid verdict is final. When both routes fail, the patches stay on disk for a later resume.
 
-Each route gets one attempt of up to 180 seconds per patch, subject to the remaining stage and run deadlines. A timeout, provider error or invalid reply can trigger fallback. Any valid verdict ends the review, including `CHANGES_REQUIRED` and `BLOCKED`. If all routes fail, SleepyCrew retains the patches and pauses further FreeLLMAPI reviews for that invocation. The report records the successful route and any fallback reason.
+### Evidence and extensions
 
-FreeLLMAPI may impose shorter upstream timeouts. SleepyCrew streams Kilo responses so that generation can continue past the gateway's 60-second non-streaming limit. It requires a complete stream with a normal stop and a final `[DONE]` marker. First-byte and idle limits still apply.
+A new research brief must include an evidence register. SleepyCrew checks claim references, URL syntax, uncertainty and verification labels offline. A verification label reflects the researcher’s assessment. Check primary sources yourself. [Example register](tests/fixtures/research/mixed.md) · [Provider adapter contract](docs/TASKS.md#provider-adapter-contract)
 
-Use `./crew resume latest --reviews-only --for 2h` to preview the queue. Add `--execute` to run outstanding reviews without calling the planner, researcher or implementer. This mode requires all unfinished tasks to have completed those three stages. Completed reviews stay intact. Review verdicts never apply or publish patches.
+## Install the CLI and verify a build
 
-### Recovering from Codex model-catalog errors
+The checkout launcher and installed `sleepycrew` command use the same Python package. The wheel bundles the research policy and upstream notice. It has no third-party Python runtime dependencies.
 
-`./crew models` lists advertised non-hidden coding models and supported reasoning efforts through the same local app-server protocol used for quota. `./crew models --configure` explicitly authorizes pinning available model IDs: requested IDs first, then known family aliases, then the catalog's declared default if available. Effort is capped at the requested level, never raised. Review and quota settings are unchanged. A catalog listing is not a guaranteed successful inference; model rejection still pauses subsequent Codex work. Use the same Codex executable on `PATH` for model setup, quota and execution.
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install .
+sleepycrew --version
+sleepycrew demo
+sleepycrew --config "$PWD/config.local.json" doctor
+```
+
+Run the tests with no subscription calls. Building distributions may download build tools.
+
+```sh
+python3 scripts/verify.py test
+python3 -m pip install build ruff twine
+ruff check .
+python3 -m build
+python3 -m twine check --strict dist/*
+python3 -m venv .venv-smoke
+.venv-smoke/bin/python -m pip install --no-index --no-deps --force-reinstall dist/*.whl
+python3 scripts/verify.py smoke .venv-smoke/bin/sleepycrew
+```
+
+See the [changelog](CHANGELOG.md), [completed work](ROADMAP.md) and [threat model](docs/THREAT_MODEL.md).
