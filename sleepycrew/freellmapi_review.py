@@ -1,14 +1,15 @@
 """Tool-free, project-scoped review through pinned FreeLLMAPI routes."""
-from contextlib import closing
-from dataclasses import dataclass
+
 import json
 import os
-from pathlib import Path
 import sqlite3
 import sys
 import time
 import urllib.error
 import urllib.request
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
 
 # The gateway treats platform:model_id as an exact provider pin.
 ROUTES = {
@@ -24,15 +25,16 @@ KEY_ENV = "SLEEPYCREW_GATEWAY_KEY"
 
 def gateway_key():
     from .process import ProcessFailure
+
     # Never print the credential or write it to the run/configuration files.
-    db = Path.home()/"Library/Application Support/FreeLLMAPI/freeapi.db"
+    db = Path.home() / "Library/Application Support/FreeLLMAPI/freeapi.db"
     try:
-        with closing(sqlite3.connect(db.as_uri()+"?mode=ro", uri=True, timeout=3)) as conn:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=3)) as conn:
             row = conn.execute("SELECT value FROM settings WHERE key='unified_api_key'").fetchone()
         key = row[0] if row else None
-        if isinstance(key,str) and key.startswith('"'):
+        if isinstance(key, str) and key.startswith('"'):
             key = json.loads(key)
-        if not isinstance(key,str) or not key or '\n' in key or '\r' in key:
+        if not isinstance(key, str) or not key or "\n" in key or "\r" in key:
             raise ValueError("Missing local gateway key")
         return key
     except (sqlite3.Error, ValueError, TypeError, OSError):
@@ -52,9 +54,12 @@ class ReviewResult:
 
 
 def validate_routes(routes):
-    if (not isinstance(routes, (tuple, list)) or not routes or
-            any(not isinstance(r, str) or r not in ROUTES for r in routes) or
-            len(set(routes)) != len(routes)):
+    if (
+        not isinstance(routes, (tuple, list))
+        or not routes
+        or any(not isinstance(r, str) or r not in ROUTES for r in routes)
+        or len(set(routes)) != len(routes)
+    ):
         raise ValueError("Use a nonempty list of distinct free review routes: " + ", ".join(ROUTES))
     return tuple(routes)
 
@@ -112,12 +117,21 @@ def request_review(prompt, key, opener=None, *, route="kilo-auto-free"):
     # Kilo's gateway caps non-streaming requests at 60s. Streaming lets
     # generation continue after the first bytes within our 180s wall clock.
     # The provider counts reasoning as well as the final verdict in this limit.
-    body = {"model": platform + ":" + model, "stream": platform == "kilo", "max_tokens": 4096,
-            "messages": [{"role": "system", "content": instructions},
-                         {"role": "user", "content": prompt}]}
-    request = urllib.request.Request(BASE_URL, data=json.dumps(body).encode(), headers={
-        "Content-Type": "application/json", "Authorization": "Bearer " + key,
-        "User-Agent": "SleepyCrew-review"})
+    body = {
+        "model": platform + ":" + model,
+        "stream": platform == "kilo",
+        "max_tokens": 4096,
+        "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": prompt}],
+    }
+    request = urllib.request.Request(
+        BASE_URL,
+        data=json.dumps(body).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + key,
+            "User-Agent": "SleepyCrew-review",
+        },
+    )
     with opener.open(request, timeout=REQUEST_TIMEOUT) as response:
         if response.headers.get("X-Routed-Via") != platform + "/" + model:
             raise ValueError("Unexpected provider route")
@@ -128,18 +142,22 @@ def request_review(prompt, key, opener=None, *, route="kilo-auto-free"):
             if payload.get("model") != model or "error" in payload:
                 raise ValueError("Unexpected served model")
             choice = payload["choices"][0]
-            if (choice.get("finish_reason") != "stop" or choice["message"].get("tool_calls")
-                    or choice["message"].get("function_call")):
+            if (
+                choice.get("finish_reason") != "stop"
+                or choice["message"].get("tool_calls")
+                or choice["message"].get("function_call")
+            ):
                 raise ValueError("Incomplete or tool-based answer")
             text = choice["message"]["content"]
-    if not isinstance(text, str) or not text.strip() or text.strip().splitlines()[0] not in VERDICTS:
+    if not isinstance(text, str) or not text.strip() or text.splitlines()[0] not in VERDICTS:
         raise ValueError("Invalid review verdict")
-    return text.strip().replace(key, "[REDACTED]")
+    return text.rstrip().replace(key, "[REDACTED]")
 
 
 def review(prompt, cwd, timeout, monitor=None, *, routes=DEFAULT_ROUTES):
     """Try each authorized route once, respecting the outer stage deadline."""
     from .process import ProcessFailure, run_command
+
     routes = validate_routes(routes)
     deadline = time.monotonic() + timeout
     key = gateway_key()
@@ -155,10 +173,16 @@ def review(prompt, cwd, timeout, monitor=None, *, routes=DEFAULT_ROUTES):
         print(f"  Reviewing with {ROUTES[route][2]}", flush=True)
         try:
             # Each attempt has a wall-clock bound in addition to the socket timeout.
-            result = run_command([sys.executable, "-I", str(Path(__file__).resolve()), route],
-                                 prompt, cwd, min(REQUEST_TIMEOUT, remaining), env=env,
-                                 monitor=monitor, poll_interval=2)
-            return ReviewResult(result.strip().replace(key, "[REDACTED]"), route, tuple(failures))
+            result = run_command(
+                [sys.executable, "-I", str(Path(__file__).resolve()), route],
+                prompt,
+                cwd,
+                min(REQUEST_TIMEOUT, remaining),
+                env=env,
+                monitor=monitor,
+                poll_interval=2,
+            )
+            return ReviewResult(result.rstrip().replace(key, "[REDACTED]"), route, tuple(failures))
         except ProcessFailure as exc:
             if monitor:
                 monitor()  # A user interrupt must not start the next provider.
@@ -186,4 +210,4 @@ if __name__ == "__main__":
         elif isinstance(exc, (ValueError, KeyError, IndexError, TypeError, AttributeError)):
             reason = "invalid response"
         print("review: " + reason, file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from None

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "SleepyCrew also checks integer literals, duplicate JSON keys, and references against the project's idea graph.",
+  "title": "SleepyCrew project task metadata",
+  "type": "object",
+  "required": ["version", "tasks"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {"type": "integer", "const": 1},
+    "tasks": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/ideaID"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "priority": {"type": "integer", "default": 0},
+          "depends_on": {
+            "type": "array",
+            "items": {"$ref": "#/$defs/ideaID"},
+            "uniqueItems": true,
+            "default": []
+          }
+        }
+      }
+    }
+  },
+  "$defs": {"ideaID": {"type": "string", "pattern": "^[0-9a-f]{16}$", "minLength": 16, "maxLength": 16}}
+}

@@ -1,8 +1,6 @@
 {
-  "miner": "../sleepytoken-safe/sleepytoken-safe",
   "runs": "./runs",
-  "policy": "./gemini-research-policy.toml",
-  "codex_reserve": 40,
+  "codex_reserve": 50,
   "projects": {
     "example": "~/code/example",
     "personal": null
@@ -11,7 +9,7 @@
     "agy": "gemini-4-neon-xhigh"
   },
   "strict_weekly_quota": true,
-  "quota_buffer": 10,
+  "quota_buffer": 0,
   "parallel_tasks": 4,
   "gemini_workers": 2,
   "research_provider": "agy",
@@ -23,5 +21,15 @@
   },
   "review_provider": "claude",
   "freellmapi_review_projects": [],
-  "freellmapi_review_routes": ["nemotron-ultra", "kilo-auto-free"]
+  "freellmapi_review_routes": [
+    "nemotron-ultra",
+    "kilo-auto-free"
+  ],
+  "sleepytoken": {
+    "project_map": {
+      "~/code/example": "example"
+    },
+    "unassigned_project": "personal"
+  },
+  "auto_revision": false
 }
